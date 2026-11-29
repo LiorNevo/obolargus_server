@@ -78,9 +78,18 @@ impl TokenService {
         access_ttl_seconds: i64,
         refresh_ttl_seconds: i64,
     ) -> Self {
+        // jsonwebtoken 12 rejects empty HMAC keys. Auth-disabled deployments
+        // never issue or verify tokens (and config validation rejects an empty
+        // secret whenever auth is enabled), so fall back to a local placeholder
+        // instead of panicking while building the disabled state.
+        let secret = if secret.is_empty() {
+            "auth-disabled-placeholder"
+        } else {
+            secret
+        };
         Self {
-            encoding: EncodingKey::from_secret(secret.as_bytes()),
-            decoding: DecodingKey::from_secret(secret.as_bytes()),
+            encoding: EncodingKey::from_secret(secret.as_bytes()).expect("non-empty HMAC key"),
+            decoding: DecodingKey::from_secret(secret.as_bytes()).expect("non-empty HMAC key"),
             access_ttl_seconds,
             refresh_ttl_seconds,
         }
@@ -210,7 +219,7 @@ mod tests {
                 iat: chrono::Utc::now().timestamp(),
                 exp: chrono::Utc::now().timestamp() + 600,
             },
-            &EncodingKey::from_secret(SECRET.as_bytes()),
+            &EncodingKey::from_secret(SECRET.as_bytes()).expect("encoding key"),
         )
         .expect("token");
         assert_eq!(

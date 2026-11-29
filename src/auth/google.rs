@@ -463,7 +463,7 @@ mod tests {
         let token = encode(
             &header,
             &claims(json!(true)),
-            &EncodingKey::from_secret(b"secret"),
+            &EncodingKey::from_secret(b"secret").expect("encoding key"),
         )
         .expect("token");
         assert!(matches!(
