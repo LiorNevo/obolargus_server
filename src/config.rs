@@ -358,6 +358,47 @@ pub struct AppConfig {
     /// Test-only vision injector.
     #[envconfig(from = "MORPHEUS_VISION_TEST_MODE", default = "false")]
     pub morpheus_vision_test_mode: bool,
+
+    // ---- Morpheus interactive surfaces (spec 037) ----
+    /// Enables surface rendering and the ui.* tools.
+    #[envconfig(from = "MORPHEUS_SURFACES_ENABLED", default = "true")]
+    pub morpheus_surfaces_enabled: bool,
+    /// Comma-separated content types to exclude; `none` clears content exclusions.
+    #[envconfig(from = "MORPHEUS_SURFACE_EXCLUDED", default = "")]
+    pub morpheus_surface_excluded: String,
+    /// Comma-separated enabled host adapter ids, or `all`.
+    #[envconfig(from = "MORPHEUS_SURFACE_ADAPTERS", default = "all")]
+    pub morpheus_surface_adapters: String,
+    /// Surfaces per turn.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_PER_TURN", default = "8")]
+    pub morpheus_surface_max_per_turn: usize,
+    /// Components per surface.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_COMPONENTS", default = "80")]
+    pub morpheus_surface_max_components: usize,
+    /// Component nesting depth.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_DEPTH", default = "8")]
+    pub morpheus_surface_max_depth: usize,
+    /// Surface data bytes.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_DATA_BYTES", default = "262144")]
+    pub morpheus_surface_max_data_bytes: usize,
+    /// Text prop characters.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_TEXT_CHARS", default = "4000")]
+    pub morpheus_surface_max_text_chars: usize,
+    /// Surface-level actions.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_ACTIONS", default = "8")]
+    pub morpheus_surface_max_actions: usize,
+    /// Action context bytes.
+    #[envconfig(from = "MORPHEUS_SURFACE_ACTION_MAX_BYTES", default = "8192")]
+    pub morpheus_surface_action_max_bytes: usize,
+    /// Heavy components per surface.
+    #[envconfig(from = "MORPHEUS_SURFACE_MAX_HEAVY", default = "3")]
+    pub morpheus_surface_max_heavy: usize,
+    /// `index` or `full`.
+    #[envconfig(from = "MORPHEUS_SURFACE_PROMPT_MODE", default = "index")]
+    pub morpheus_surface_prompt_mode: String,
+    /// Revisions kept per surface.
+    #[envconfig(from = "MORPHEUS_SURFACE_REVISION_RETENTION", default = "20")]
+    pub morpheus_surface_revision_retention: u32,
 }
 
 impl Default for AppConfig {
@@ -475,6 +516,19 @@ impl Default for AppConfig {
             morpheus_observation_ttl_seconds: 600,
             morpheus_control_lease_seconds: 30,
             morpheus_vision_test_mode: false,
+            morpheus_surfaces_enabled: true,
+            morpheus_surface_excluded: String::new(),
+            morpheus_surface_adapters: "all".to_string(),
+            morpheus_surface_max_per_turn: 8,
+            morpheus_surface_max_components: 80,
+            morpheus_surface_max_depth: 8,
+            morpheus_surface_max_data_bytes: 262_144,
+            morpheus_surface_max_text_chars: 4_000,
+            morpheus_surface_max_actions: 8,
+            morpheus_surface_action_max_bytes: 8_192,
+            morpheus_surface_max_heavy: 3,
+            morpheus_surface_prompt_mode: "index".to_string(),
+            morpheus_surface_revision_retention: 20,
         }
     }
 }

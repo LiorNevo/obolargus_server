@@ -18,10 +18,12 @@ use obolargus_core::morpheus::model::{
     MessageStatus, StepKind, StepStatus, ToolCallRecord, ToolCallStatus, TurnRecord, TurnStatus,
 };
 use obolargus_core::morpheus::persistence;
+use obolargus_core::morpheus::surface_persistence;
 
 use crate::AppState;
-use crate::morpheus::provider::tools_payload;
+use crate::morpheus::provider::{tools_payload, tools_payload_with_surfaces};
 use crate::morpheus::stream::{SseDecoder, StreamEvent, ToolCallDelta};
+use crate::morpheus::surfaces as surface_tools;
 
 #[derive(Debug, Default, Clone)]
 struct AccumulatedTool {
@@ -67,6 +69,9 @@ pub async fn run(state: AppState, turn: TurnRecord) {
                 None,
             )
             .await;
+            let _ =
+                surface_persistence::complete_surface_actions_for_turn(&pool, turn.id, "failed")
+                    .await;
         }
     }
     state.morpheus.remove_cancellation(turn.id);
@@ -105,6 +110,10 @@ pub fn resume(state: AppState, turn_id: Uuid) {
                     Some(error.code().as_str()),
                     Some(&error.user_message()),
                     None,
+                )
+                .await;
+                let _ = surface_persistence::complete_surface_actions_for_turn(
+                    &pool, turn_id, "failed",
                 )
                 .await;
             }
@@ -163,7 +172,11 @@ async fn drive(
             .provider
             .chat(
                 &messages,
-                Some(tools_payload(&state.morpheus.catalog)),
+                Some(if state.config.morpheus_surfaces_enabled {
+                    tools_payload_with_surfaces(&state.morpheus.catalog, &state.morpheus.surfaces)
+                } else {
+                    tools_payload(&state.morpheus.catalog)
+                }),
                 false,
             )
             .await?;
@@ -258,15 +271,20 @@ async fn drive(
                 None,
             )
             .await?;
+            let _ =
+                surface_persistence::complete_surface_actions_for_turn(pool, turn_id, "completed")
+                    .await;
             persistence::touch_conversation(pool, turn.conversation_id).await?;
             return Ok(());
         }
 
-        // A tool-call response can carry text; keep it out of the final answer.
-        if !agent.content.is_empty() {
+        // A tool-call response can carry text; preserve it when a surface
+        // render is present because the text carries the anchor. Workspace-only
+        // tool responses keep the existing clear-text behavior.
+        let surface_rendered = handle_tool_calls(state, pool, &turn, &tools).await?;
+        if !surface_rendered && !agent.content.is_empty() {
             persistence::set_message_content(pool, agent.id, "").await?;
         }
-        handle_tool_calls(state, pool, &turn, &tools).await?;
         let pending = persistence::list_pending_approvals(pool, turn_id).await?;
         if !pending.is_empty() {
             persistence::set_turn_status(
@@ -305,11 +323,13 @@ async fn handle_tool_calls(
     pool: &sqlx::PgPool,
     turn: &TurnRecord,
     tools: &[AccumulatedTool],
-) -> Result<(), MorpheusError> {
+) -> Result<bool, MorpheusError> {
     let owner_id = persistence::conversation_owner(pool, turn.conversation_id).await?;
     let standing = persistence::get_active_standing(pool, &owner_id).await?;
     let existing = persistence::list_tool_calls(pool, turn.id).await?;
     let mut count = existing.len() as u32;
+    let mut surface_seq = 0_u32;
+    let mut surface_rendered = false;
 
     for tool in tools.iter().filter(|tool| !tool.name.is_empty()) {
         let tool_id = tool.name.replace("__", ".");
@@ -318,6 +338,21 @@ async fn handle_tool_calls(
         } else {
             serde_json::from_str(&tool.arguments).unwrap_or_else(|_| json!({ "__invalid": true }))
         };
+        if surface_tools::classify(&tool_id).is_some() {
+            let provider_call_id = if tool.provider_id.is_empty() {
+                surface_seq += 1;
+                format!("surface_{surface_seq}")
+            } else {
+                tool.provider_id.clone()
+            };
+            let result =
+                surface_tools::handle(state, pool, turn, &provider_call_id, &tool_id, &arguments)
+                    .await?;
+            if tool_id == "ui.render_surface" && result.contains("\"ok\":true") {
+                surface_rendered = true;
+            }
+            continue;
+        }
         let spec = state.morpheus.catalog.get(&tool_id);
         let (risk, version, summary) = match spec {
             Some(spec) => (spec.risk.as_str(), spec.version, spec.summarize(&arguments)),
@@ -419,7 +454,7 @@ async fn handle_tool_calls(
             .await?;
         }
     }
-    Ok(())
+    Ok(surface_rendered)
 }
 
 async fn execute_approved_tools(
@@ -541,6 +576,20 @@ async fn run_tool(
     Ok(())
 }
 
+fn surface_prompt(state: &AppState) -> String {
+    if !state.config.morpheus_surfaces_enabled {
+        return state.config.morpheus_system_prompt.clone();
+    }
+    let block = surface_tools::prompt_block(&state.morpheus.surfaces);
+    if block.is_empty() {
+        state.config.morpheus_system_prompt.clone()
+    } else if state.config.morpheus_system_prompt.trim().is_empty() {
+        block
+    } else {
+        format!("{}\n\n{block}", state.config.morpheus_system_prompt)
+    }
+}
+
 async fn build_provider_messages(
     state: &AppState,
     pool: &sqlx::PgPool,
@@ -555,7 +604,7 @@ async fn build_provider_messages(
         .filter(|message| message.id != user.id && message.id != agent.id)
         .collect::<Vec<_>>();
     let context = build_context(
-        &state.config.morpheus_system_prompt,
+        &surface_prompt(state),
         &history,
         &user.content,
         state.config.morpheus_max_context_messages,
@@ -648,6 +697,7 @@ async fn finish_stopped(pool: &sqlx::PgPool, turn_id: Uuid) -> Result<(), Morphe
         None,
     )
     .await?;
+    let _ = surface_persistence::complete_surface_actions_for_turn(pool, turn_id, "failed").await;
     persistence::touch_conversation(pool, turn.conversation_id).await?;
     Ok(())
 }
@@ -674,6 +724,8 @@ async fn finish_limit(
         Some(limit),
     )
     .await?;
+    let _ =
+        surface_persistence::complete_surface_actions_for_turn(pool, turn.id, "completed").await;
     Ok(())
 }
 

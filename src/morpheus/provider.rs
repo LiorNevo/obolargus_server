@@ -9,6 +9,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
+use obolargus_core::morpheus::surfaces::SurfaceCatalog;
 
 use crate::config::AppConfig;
 
@@ -148,6 +149,68 @@ pub fn tools_payload(catalog: &obolargus_core::morpheus::tools::ToolCatalog) -> 
     Value::Array(items)
 }
 
+/// Adds the presentation-only surface tools to the provider payload.
+pub fn tools_payload_with_surfaces(
+    catalog: &obolargus_core::morpheus::tools::ToolCatalog,
+    surfaces: &SurfaceCatalog,
+) -> Value {
+    let mut items = tools_payload(catalog)
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if surfaces.enabled_count() == 0 {
+        return Value::Array(items);
+    }
+    items.push(json!({
+        "type": "function",
+        "function": {
+            "name": "ui__render_surface",
+            "description": "Render an interactive surface from the component catalog. Write {{surface:<key>}} on its own line in the answer. Presentation only; no approval and no workspace write.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "minLength": 1, "maxLength": 40},
+                    "surface_id": {"type": "string"},
+                    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "components": {"type": "array", "minItems": 1, "maxItems": 80, "items": {"type": "object"}},
+                    "data": {"type": "object"},
+                    "actions": {"type": "array", "maxItems": 8, "items": {"type": "object"}},
+                    "placement": {"type": "string", "enum": ["inline", "replace"]}
+                },
+                "required": ["title", "components"],
+                "additionalProperties": false
+            }
+        }
+    }));
+    items.push(json!({
+        "type": "function",
+        "function": {
+            "name": "ui__describe_component",
+            "description": "Return the catalog profile for one surface component so you can use its props and actions correctly.",
+            "parameters": {
+                "type": "object",
+                "properties": {"type": {"type": "string", "minLength": 1, "maxLength": 80}},
+                "required": ["type"],
+                "additionalProperties": false
+            }
+        }
+    }));
+    items.push(json!({
+        "type": "function",
+        "function": {
+            "name": "ui__remove_surface",
+            "description": "Withdraw a surface you previously rendered.",
+            "parameters": {
+                "type": "object",
+                "properties": {"surface_id": {"type": "string"}},
+                "required": ["surface_id"],
+                "additionalProperties": false
+            }
+        }
+    }));
+    Value::Array(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +255,26 @@ mod tests {
             assert!(!name.contains('.'));
             assert!(item["function"]["parameters"].is_object());
         }
+    }
+
+    #[test]
+    fn surface_tools_are_presentation_only_and_present() {
+        let catalog = ToolCatalog::new(&[]).expect("catalog");
+        let surfaces = SurfaceCatalog::load(
+            "",
+            "all",
+            obolargus_core::morpheus::surfaces::SurfaceLimits::default(),
+        )
+        .expect("surfaces");
+        let payload = tools_payload_with_surfaces(&catalog, &surfaces);
+        let names: Vec<&str> = payload
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(|item| item["function"]["name"].as_str())
+            .collect();
+        assert!(names.contains(&"ui__render_surface"));
+        assert!(names.contains(&"ui__describe_component"));
+        assert!(names.contains(&"ui__remove_surface"));
     }
 }

@@ -12,5 +12,7 @@ pub mod scheduler;
 pub mod state;
 /// OpenAI-compatible SSE parser.
 pub mod stream;
+/// Presentation-only surface tools.
+pub mod surfaces;
 /// Tool execution adapters.
 pub mod tools;

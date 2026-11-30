@@ -6,6 +6,7 @@ pub mod conversations;
 pub mod events;
 pub mod messages;
 pub mod status;
+pub mod surfaces;
 pub mod turns;
 
 use axum::Json;
@@ -20,8 +21,10 @@ use uuid::Uuid;
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
 use obolargus_core::morpheus::model::{
     ApprovalRecord, ConversationRecord, ConversationSummaryRecord, MessageRecord,
-    ObservationRecord, StepRecord, ToolCallRecord, TurnRecord, UiActionRecord,
+    ObservationRecord, StepRecord, SurfaceActionRecord, SurfaceRecord, SurfaceRevisionRecord,
+    ToolCallRecord, TurnRecord, UiActionRecord,
 };
+use obolargus_core::morpheus::surfaces::SurfaceProfile;
 
 use crate::AppState;
 
@@ -97,6 +100,14 @@ impl From<MorpheusError> for ApiError {
             | ErrorCode::ProviderCapability => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ProviderTimeout => StatusCode::GATEWAY_TIMEOUT,
             ErrorCode::ApprovalExpired | ErrorCode::ApprovalDenied => StatusCode::CONFLICT,
+            ErrorCode::InvalidSurface
+            | ErrorCode::InvalidAction
+            | ErrorCode::SurfaceTooLarge
+            | ErrorCode::SurfaceUnsafe => StatusCode::BAD_REQUEST,
+            ErrorCode::StaleSurface
+            | ErrorCode::ContinueRequired
+            | ErrorCode::SurfaceUnavailable
+            | ErrorCode::IdempotencyConflict => StatusCode::CONFLICT,
             ErrorCode::Infrastructure => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };
@@ -189,6 +200,11 @@ pub struct MessageView {
     pub status: String,
     /// Content.
     pub content: String,
+    /// Message kind (`text` or `surface_action`).
+    pub kind: String,
+    /// Redacted public metadata.
+    #[schema(value_type = Object)]
+    pub metadata: Value,
     /// Whether context was trimmed.
     pub context_trimmed: bool,
     /// Error.
@@ -217,6 +233,8 @@ impl From<MessageRecord> for MessageView {
             role: record.role,
             status: record.status,
             content: record.content,
+            kind: record.kind,
+            metadata: record.metadata,
             context_trimmed: record.context_trimmed,
             error,
             created_at: record.created_at,
@@ -334,6 +352,10 @@ pub struct ToolCallView {
     pub arguments_summary: String,
     /// Status.
     pub status: String,
+    /// Tool-call kind.
+    pub kind: String,
+    /// Surface id for surface tool calls.
+    pub surface_id: Option<Uuid>,
     /// Result summary.
     pub result_summary: Option<String>,
     /// Truncated.
@@ -361,6 +383,8 @@ impl From<ToolCallRecord> for ToolCallView {
             risk: record.risk,
             arguments_summary: record.arguments_summary,
             status: record.status,
+            kind: record.kind,
+            surface_id: record.surface_id,
             result_summary: record.result_summary,
             result_truncated: record.result_truncated,
             error,
@@ -369,6 +393,189 @@ impl From<ToolCallRecord> for ToolCallView {
             completed_at: record.completed_at,
         }
     }
+}
+
+/// A rendered surface with its current revision.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SurfaceView {
+    /// Id.
+    pub id: Uuid,
+    /// Conversation id.
+    pub conversation_id: Uuid,
+    /// Owning message.
+    pub message_id: Uuid,
+    /// Producing turn.
+    pub turn_id: Uuid,
+    /// Last updating turn.
+    pub updated_by_turn_id: Option<Uuid>,
+    /// Catalog version.
+    pub catalog_version: String,
+    /// Catalog fingerprint.
+    pub catalog_fingerprint: String,
+    /// Title.
+    pub title: String,
+    /// Order within the message.
+    pub position: i32,
+    /// Anchor key.
+    pub key: Option<String>,
+    /// Lifecycle status.
+    pub status: String,
+    /// Current revision.
+    pub revision: i32,
+    /// Validated component tree.
+    #[schema(value_type = Object)]
+    pub components: Value,
+    /// Agent-authored data model.
+    #[schema(value_type = Object)]
+    pub data: Value,
+    /// Created.
+    pub created_at: DateTime<Utc>,
+    /// Updated.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<(SurfaceRecord, SurfaceRevisionRecord)> for SurfaceView {
+    fn from((surface, revision): (SurfaceRecord, SurfaceRevisionRecord)) -> Self {
+        Self {
+            id: surface.id,
+            conversation_id: surface.conversation_id,
+            message_id: surface.message_id,
+            turn_id: surface.turn_id,
+            updated_by_turn_id: surface.updated_by_turn_id,
+            catalog_version: surface.catalog_version,
+            catalog_fingerprint: surface.catalog_fingerprint,
+            title: surface.title,
+            position: surface.position,
+            key: surface.provider_key,
+            status: surface.status,
+            revision: surface.current_revision,
+            components: revision.components,
+            data: revision.data,
+            created_at: surface.created_at,
+            updated_at: surface.updated_at,
+        }
+    }
+}
+
+/// A user action submitted from a surface.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SurfaceActionView {
+    /// Id.
+    pub id: Uuid,
+    /// Surface id.
+    pub surface_id: Uuid,
+    /// Conversation id.
+    pub conversation_id: Uuid,
+    /// Revision seen by the user.
+    pub surface_revision: i32,
+    /// User message created for the action.
+    pub message_id: Uuid,
+    /// Created turn.
+    pub turn_id: Option<Uuid>,
+    /// Originating component.
+    pub component_id: String,
+    /// Action name.
+    pub action: String,
+    /// `action` or `continue`.
+    pub mode: String,
+    /// Redacted summary.
+    pub values_summary: String,
+    /// Status.
+    pub status: String,
+    /// Error.
+    pub error: Option<ErrorBody>,
+    /// Created.
+    pub created_at: DateTime<Utc>,
+    /// Completed.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl From<SurfaceActionRecord> for SurfaceActionView {
+    fn from(record: SurfaceActionRecord) -> Self {
+        let error = record.error_code.clone().map(|code| ErrorBody {
+            code,
+            message: record.error_message.clone().unwrap_or_default(),
+            details: None,
+        });
+        Self {
+            id: record.id,
+            surface_id: record.surface_id,
+            conversation_id: record.conversation_id,
+            surface_revision: record.surface_revision,
+            message_id: record.message_id,
+            turn_id: record.turn_id,
+            component_id: record.component_id,
+            action: record.action_name,
+            mode: record.mode,
+            values_summary: record.values_summary,
+            status: record.status,
+            error,
+            created_at: record.created_at,
+            completed_at: record.completed_at,
+        }
+    }
+}
+
+/// One catalog component summary.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SurfaceComponentView {
+    /// Type.
+    #[serde(rename = "type")]
+    pub component_type: String,
+    /// Display name.
+    pub display_name: String,
+    /// Description.
+    pub description: String,
+    /// Category.
+    pub category: String,
+    /// Side-effect class.
+    pub side_effect: String,
+    /// Resource class.
+    pub resource: String,
+    /// Required adapters.
+    pub required_adapters: Vec<String>,
+    /// Optional adapters.
+    pub optional_adapters: Vec<String>,
+}
+
+impl From<&SurfaceProfile> for SurfaceComponentView {
+    fn from(profile: &SurfaceProfile) -> Self {
+        Self {
+            component_type: profile.component_type.clone(),
+            display_name: profile.display_name.clone(),
+            description: profile.description.clone(),
+            category: profile.category.clone(),
+            side_effect: profile.side_effect.clone(),
+            resource: profile.resource.clone(),
+            required_adapters: profile.required_adapters.clone(),
+            optional_adapters: profile.optional_adapters.clone(),
+        }
+    }
+}
+
+/// One excluded component.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SurfaceExcludedView {
+    /// Type.
+    #[serde(rename = "type")]
+    pub component_type: String,
+    /// Exclusion reason.
+    pub reason: String,
+}
+
+/// Surface capability summary.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SurfaceCatalogView {
+    /// Catalog version.
+    pub version: String,
+    /// Fingerprint.
+    pub fingerprint: String,
+    /// Enabled adapter ids.
+    pub adapters: Vec<String>,
+    /// Enabled components.
+    pub enabled: Vec<SurfaceComponentView>,
+    /// Excluded components.
+    pub excluded: Vec<SurfaceExcludedView>,
 }
 
 /// UI action view.

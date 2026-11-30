@@ -7,11 +7,11 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use obolargus_core::morpheus::model::{MessageStatus, TurnStatus};
-use obolargus_core::morpheus::persistence;
+use obolargus_core::morpheus::{persistence, surface_persistence};
 
 use super::{
-    ApiError, MessageView, StepView, ToolCallView, TurnSummaryView, UiActionView, require_enabled,
-    require_pool,
+    ApiError, MessageView, StepView, SurfaceActionView, SurfaceView, ToolCallView, TurnSummaryView,
+    UiActionView, require_enabled, require_pool,
 };
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -27,6 +27,10 @@ pub struct TurnDetail {
     pub steps: Vec<StepView>,
     /// Tool calls.
     pub tool_calls: Vec<ToolCallView>,
+    /// Rendered surfaces.
+    pub surfaces: Vec<SurfaceView>,
+    /// Surface actions.
+    pub surface_actions: Vec<SurfaceActionView>,
     /// UI actions.
     pub ui_actions: Vec<UiActionView>,
 }
@@ -51,13 +55,38 @@ pub async fn get_turn(
     let steps = persistence::list_steps(&pool, turn_id).await?;
     let tool_calls = persistence::list_tool_calls(&pool, turn_id).await?;
     let ui_actions = persistence::list_ui_actions(&pool, turn_id).await?;
+    let surfaces = surface_views(&pool, turn_id).await;
+    let surface_actions = surface_persistence::list_surface_actions_for_turn(&pool, turn_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(SurfaceActionView::from)
+        .collect();
     Ok(Json(TurnDetail {
         turn: turn.into(),
         agent_message: agent.into(),
         steps: steps.into_iter().map(Into::into).collect(),
         tool_calls: tool_calls.into_iter().map(Into::into).collect(),
+        surfaces,
+        surface_actions,
         ui_actions: ui_actions.into_iter().map(Into::into).collect(),
     }))
+}
+
+async fn surface_views(pool: &sqlx::PgPool, turn_id: Uuid) -> Vec<SurfaceView> {
+    let Ok(surfaces) = surface_persistence::list_surfaces_for_turn(pool, turn_id).await else {
+        return Vec::new();
+    };
+    let mut views = Vec::new();
+    for surface in surfaces {
+        if let Ok(revision) =
+            surface_persistence::get_surface_revision(pool, surface.id, surface.current_revision)
+                .await
+        {
+            views.push(SurfaceView::from((surface, revision)));
+        }
+    }
+    views
 }
 
 /// Stop response.

@@ -8,11 +8,11 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use obolargus_core::morpheus::error::MorpheusError;
-use obolargus_core::morpheus::persistence;
+use obolargus_core::morpheus::{persistence, surface_persistence};
 
 use super::{
-    ApiError, ApiResult, ConversationSummaryView, MessageView, TurnSummaryView,
-    conversation_summary, require_enabled, require_pool,
+    ApiError, ApiResult, ConversationSummaryView, MessageView, SurfaceActionView, SurfaceView,
+    TurnSummaryView, conversation_summary, require_enabled, require_pool,
 };
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -65,6 +65,10 @@ pub struct ConversationDetail {
     pub messages: Vec<MessageView>,
     /// Turn summaries.
     pub turns: Vec<TurnSummaryView>,
+    /// Rendered surfaces.
+    pub surfaces: Vec<SurfaceView>,
+    /// Surface actions.
+    pub surface_actions: Vec<SurfaceActionView>,
     /// Whether older messages exist.
     pub has_more: bool,
 }
@@ -190,8 +194,40 @@ pub async fn get_conversation(
         conversation: summary,
         messages: messages.into_iter().map(Into::into).collect(),
         turns: turns.into_iter().map(Into::into).collect(),
+        surfaces: surface_views(&pool, conversation_id).await,
+        surface_actions: surface_action_views(&pool, conversation_id).await,
         has_more,
     }))
+}
+
+async fn surface_views(pool: &sqlx::PgPool, conversation_id: Uuid) -> Vec<SurfaceView> {
+    let Ok(surfaces) =
+        surface_persistence::list_surfaces_for_conversation(pool, conversation_id, false).await
+    else {
+        return Vec::new();
+    };
+    let mut views = Vec::new();
+    for surface in surfaces {
+        if let Ok(revision) =
+            surface_persistence::get_surface_revision(pool, surface.id, surface.current_revision)
+                .await
+        {
+            views.push(SurfaceView::from((surface, revision)));
+        }
+    }
+    views
+}
+
+async fn surface_action_views(
+    pool: &sqlx::PgPool,
+    conversation_id: Uuid,
+) -> Vec<SurfaceActionView> {
+    surface_persistence::list_surface_actions_for_conversation(pool, conversation_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(SurfaceActionView::from)
+        .collect()
 }
 
 /// Reads messages older than a cursor.

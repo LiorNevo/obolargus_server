@@ -1,6 +1,6 @@
 //! Server-sent events projection for a turn.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,8 +13,12 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use obolargus_core::morpheus::persistence;
+use obolargus_core::morpheus::surface_persistence;
 
-use super::{ApiError, MessageView, TurnSummaryView, require_enabled, require_pool};
+use super::{
+    ApiError, MessageView, SurfaceActionView, SurfaceView, TurnSummaryView, require_enabled,
+    require_pool,
+};
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::morpheus::state::MorpheusState;
@@ -40,6 +44,9 @@ struct StreamState {
     poll: Duration,
     pending: VecDeque<Event>,
     pending_approvals: HashSet<Uuid>,
+    last_surface_revisions: HashMap<Uuid, i32>,
+    last_surface_status: HashMap<Uuid, String>,
+    seen_action_ids: HashSet<Uuid>,
     _guard: StreamGuard,
 }
 
@@ -58,9 +65,22 @@ async fn fill(current: &mut StreamState) {
         current.snapshot_sent = true;
         current.sent_chars = message.content.chars().count();
         current.last_status = turn.status.clone();
+        let surfaces = surface_views(&current.pool, current.turn_id).await;
+        let actions = action_views(&current.pool, current.turn_id).await;
+        current.last_surface_revisions = surfaces
+            .iter()
+            .map(|surface| (surface.id, surface.revision))
+            .collect();
+        current.last_surface_status = surfaces
+            .iter()
+            .map(|surface| (surface.id, surface.status.clone()))
+            .collect();
+        current.seen_action_ids = actions.iter().map(|action| action.id).collect();
         let payload = json!({
             "turn": TurnSummaryView::from(turn.clone()),
             "agent_message": MessageView::from(message),
+            "surfaces": surfaces,
+            "surface_actions": actions,
         });
         current
             .pending
@@ -81,9 +101,84 @@ async fn fill(current: &mut StreamState) {
         return;
     }
 
+    let surfaces = surface_views(&current.pool, current.turn_id).await;
+    for surface in surfaces {
+        let surface_id = surface.id;
+        let revision = surface.revision;
+        let status = surface.status.clone();
+        let previous = current.last_surface_revisions.get(&surface_id).copied();
+        let previous_status = current.last_surface_status.get(&surface_id).cloned();
+        if status == "withdrawn" {
+            if previous_status.as_deref() != Some("withdrawn") {
+                current.pending.push_back(
+                    Event::default().event("surface.removed").data(
+                        json!({
+                            "turn_id": current.turn_id,
+                            "surface_id": surface_id,
+                            "status": "withdrawn",
+                        })
+                        .to_string(),
+                    ),
+                );
+            }
+        } else if previous != Some(revision) {
+            current.pending.push_back(
+                Event::default().event("surface").data(
+                    json!({
+                        "turn_id": current.turn_id,
+                        "surface": surface,
+                        "revision": revision,
+                        "previous_revision": previous,
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+        current.last_surface_revisions.insert(surface_id, revision);
+        current.last_surface_status.insert(surface_id, status);
+    }
+    let actions = action_views(&current.pool, current.turn_id).await;
+    for action in actions {
+        if !current.seen_action_ids.insert(action.id) {
+            continue;
+        }
+        let message =
+            persistence::get_message(&current.pool, action.conversation_id, action.message_id)
+                .await
+                .ok()
+                .map(MessageView::from);
+        current.pending.push_back(
+            Event::default().event("surface.action").data(
+                json!({
+                    "turn_id": current.turn_id,
+                    "action": action,
+                    "message": message,
+                })
+                .to_string(),
+            ),
+        );
+    }
+    if !current.pending.is_empty() {
+        return;
+    }
+
     let approvals = persistence::list_pending_approvals(&current.pool, current.turn_id)
         .await
         .unwrap_or_default();
+    let source_surface = persistence::get_turn_user_message(&current.pool, current.turn_id)
+        .await
+        .ok()
+        .and_then(|message| {
+            if message.kind == "surface_action" {
+                message
+                    .metadata
+                    .get("surface_id")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        });
     let pending_ids: HashSet<Uuid> = approvals.iter().map(|approval| approval.id).collect();
     if pending_ids != current.pending_approvals {
         for removed in current
@@ -121,6 +216,7 @@ async fn fill(current: &mut StreamState) {
                             "title": title,
                             "target": call.arguments_summary,
                             "risk": call.risk,
+                            "surface_id": source_surface.clone(),
                         })
                     })
             } else {
@@ -169,6 +265,31 @@ async fn fill(current: &mut StreamState) {
     }
 }
 
+async fn surface_views(pool: &sqlx::PgPool, turn_id: Uuid) -> Vec<SurfaceView> {
+    let Ok(surfaces) = surface_persistence::list_surfaces_for_turn(pool, turn_id).await else {
+        return Vec::new();
+    };
+    let mut views = Vec::new();
+    for surface in surfaces {
+        if let Ok(revision) =
+            surface_persistence::get_surface_revision(pool, surface.id, surface.current_revision)
+                .await
+        {
+            views.push(SurfaceView::from((surface, revision)));
+        }
+    }
+    views
+}
+
+async fn action_views(pool: &sqlx::PgPool, turn_id: Uuid) -> Vec<SurfaceActionView> {
+    surface_persistence::list_surface_actions_for_turn(pool, turn_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(SurfaceActionView::from)
+        .collect()
+}
+
 /// Streams one turn.
 #[utoipa::path(
     get,
@@ -207,6 +328,9 @@ pub async fn stream_events(
         poll: Duration::from_millis(state.config.morpheus_sse_poll_ms.max(100)),
         pending: VecDeque::new(),
         pending_approvals: HashSet::new(),
+        last_surface_revisions: HashMap::new(),
+        last_surface_status: HashMap::new(),
+        seen_action_ids: HashSet::new(),
         _guard: StreamGuard(state.morpheus.clone()),
     };
 

@@ -250,6 +250,8 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::morpheus::events::stream_events))
         .routes(routes!(routes::morpheus::status::get_status))
         .routes(routes!(routes::morpheus::catalog::list_tools))
+        .routes(routes!(routes::morpheus::surfaces::get_catalog))
+        .routes(routes!(routes::morpheus::surfaces::submit_action))
 }
 
 /// Returns the OpenAPI 3.1 document generated from [`api_router`].

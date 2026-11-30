@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use obolargus_core::morpheus::error::MorpheusError;
+use obolargus_core::morpheus::surfaces::{SurfaceCatalog, SurfaceLimits};
 use obolargus_core::morpheus::tools::ToolCatalog;
 
 use crate::config::AppConfig;
@@ -30,6 +31,8 @@ pub struct HealthSnapshot {
 pub struct MorpheusState {
     /// Active tool catalog.
     pub catalog: Arc<ToolCatalog>,
+    /// Active surface catalog.
+    pub surfaces: Arc<SurfaceCatalog>,
     /// Global generation slots.
     pub semaphore: Arc<Semaphore>,
     /// Per-turn cancellation handles.
@@ -46,8 +49,23 @@ impl MorpheusState {
     /// Builds the state from configuration.
     pub fn new(config: &AppConfig) -> Result<Self, MorpheusError> {
         let catalog = build_catalog(&config.morpheus_tool_catalog)?;
+        let surfaces = SurfaceCatalog::load(
+            &config.morpheus_surface_excluded,
+            &config.morpheus_surface_adapters,
+            SurfaceLimits {
+                max_per_turn: config.morpheus_surface_max_per_turn,
+                max_components: config.morpheus_surface_max_components,
+                max_depth: config.morpheus_surface_max_depth,
+                max_data_bytes: config.morpheus_surface_max_data_bytes,
+                max_text_chars: config.morpheus_surface_max_text_chars,
+                max_actions: config.morpheus_surface_max_actions,
+                max_action_bytes: config.morpheus_surface_action_max_bytes,
+                max_heavy: config.morpheus_surface_max_heavy,
+            },
+        )?;
         Ok(Self {
             catalog: Arc::new(catalog),
+            surfaces: Arc::new(surfaces),
             semaphore: Arc::new(Semaphore::new(
                 config.morpheus_max_concurrent_turns.max(1) as usize
             )),

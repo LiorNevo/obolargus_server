@@ -170,6 +170,8 @@ async fn openapi_document_is_served_as_json_with_every_registered_path() {
             "/api/morpheus/conversations/{conversation_id}",
             "/api/morpheus/conversations/{conversation_id}/messages",
             "/api/morpheus/status",
+            "/api/morpheus/surfaces/catalog",
+            "/api/morpheus/surfaces/{surface_id}/actions",
             "/api/morpheus/tools",
             "/api/morpheus/turns/{turn_id}",
             "/api/morpheus/turns/{turn_id}/events",

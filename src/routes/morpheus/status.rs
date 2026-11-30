@@ -29,8 +29,25 @@ pub struct StatusResponse {
     pub last_error: Option<super::ErrorBody>,
     /// Catalog summary.
     pub catalog: CatalogSummary,
+    /// Surface capability summary.
+    pub surfaces: SurfaceStatusSummary,
     /// Limits.
     pub limits: StatusLimits,
+}
+
+/// Surface capability summary.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SurfaceStatusSummary {
+    /// Surfaces enabled.
+    pub enabled: bool,
+    /// Catalog version.
+    pub catalog_version: String,
+    /// Catalog fingerprint.
+    pub fingerprint: String,
+    /// Enabled component count.
+    pub component_count: usize,
+    /// Excluded component count.
+    pub excluded_count: usize,
 }
 
 /// Catalog summary.
@@ -121,6 +138,13 @@ pub async fn get_status(State(state): State<AppState>) -> ApiResult<StatusRespon
         catalog: CatalogSummary {
             fingerprint: state.morpheus.catalog.fingerprint(),
             tool_count: state.morpheus.catalog.specs().len(),
+        },
+        surfaces: SurfaceStatusSummary {
+            enabled: config.morpheus_enabled && config.morpheus_surfaces_enabled,
+            catalog_version: state.morpheus.surfaces.version().to_string(),
+            fingerprint: state.morpheus.surfaces.fingerprint().to_string(),
+            component_count: state.morpheus.surfaces.enabled_count(),
+            excluded_count: state.morpheus.surfaces.excluded_profiles().len(),
         },
         limits: StatusLimits {
             max_message_chars: config.morpheus_max_message_chars,

@@ -131,6 +131,8 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("post", "/api/morpheus/approvals/{approval_id}"),
     ("get", "/api/morpheus/approvals/standing"),
     ("delete", "/api/morpheus/approvals/standing/{approval_id}"),
+    ("get", "/api/morpheus/surfaces/catalog"),
+    ("post", "/api/morpheus/surfaces/{surface_id}/actions"),
 ];
 
 fn document() -> Value {
@@ -279,6 +281,10 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 ("get", "/api/morpheus/approvals/standing") => ["200", "503"].into_iter().collect(),
                 ("delete", "/api/morpheus/approvals/standing/{approval_id}") => {
                     ["204", "404"].into_iter().collect()
+                }
+                ("get", "/api/morpheus/surfaces/catalog") => ["200", "503"].into_iter().collect(),
+                ("post", "/api/morpheus/surfaces/{surface_id}/actions") => {
+                    ["202", "400", "404", "409"].into_iter().collect()
                 }
                 _ => ["200", "503"].into_iter().collect(),
             };

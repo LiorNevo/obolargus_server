@@ -40,5 +40,20 @@ pub async fn run(pool: &PgPool) -> Result<(), MorpheusError> {
         .execute(pool)
         .await
         .map_err(MorpheusError::db)?;
+    sqlx::query(
+        "UPDATE morpheus_surfaces SET status = 'failed', updated_at = NOW() \
+         WHERE status = 'streaming'",
+    )
+    .execute(pool)
+    .await
+    .map_err(MorpheusError::db)?;
+    sqlx::query(
+        "UPDATE morpheus_tool_calls SET status = 'failed', error_code = 'interrupted', \
+                error_message = 'The surface render was interrupted.', completed_at = NOW() \
+         WHERE kind LIKE 'surface%' AND status IN ('proposed', 'approved', 'running')",
+    )
+    .execute(pool)
+    .await
+    .map_err(MorpheusError::db)?;
     Ok(())
 }
