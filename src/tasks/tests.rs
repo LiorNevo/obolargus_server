@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use obolargus_core::common::tx_pool;
+
 use crate::config::AppConfig;
 use crate::tasks;
 
@@ -103,4 +105,65 @@ fn registry_is_shared_behind_an_arc() {
         1,
         "the default config has one source"
     );
+}
+
+#[tokio::test]
+async fn maintenance_with_a_pool_runs_every_sub_job() {
+    let Some((pool, _guard)) = tx_pool().await else {
+        return;
+    };
+    let state = crate::AppState::new(AppConfig::default(), Some(pool)).expect("app state");
+    let summary = tasks::run_maintenance_once(&state).await;
+    assert!(summary.partitions_ok, "{summary:?}");
+    assert!(summary.automation.is_some(), "{summary:?}");
+    assert!(summary.morpheus.is_some(), "{summary:?}");
+}
+
+#[tokio::test]
+async fn maintenance_without_a_pool_returns_an_empty_summary() {
+    let state = crate::AppState::new(AppConfig::default(), None).expect("app state");
+    let summary = tasks::run_maintenance_once(&state).await;
+    assert_eq!(summary, tasks::MaintenanceSummary::default());
+}
+
+#[tokio::test]
+async fn run_interval_runs_immediately_and_stops_on_shutdown() {
+    let (tx, rx) = watch::channel(false);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = runs.clone();
+    let handle = tokio::spawn(tasks::run_interval(1, rx, move || {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tx.send(true).expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("loop exits")
+        .expect("no panic");
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn run_interval_skips_work_when_already_signalled() {
+    let (_tx, rx) = watch::channel(true);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = runs.clone();
+    tasks::run_interval(1, rx, move || {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    })
+    .await;
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn disabled_scheduler_warning_is_safe_to_call_repeatedly() {
+    let config = AppConfig::default();
+    tasks::warn_when_scheduled_tasks_disabled(&config);
+    tasks::warn_when_scheduled_tasks_disabled(&config);
 }

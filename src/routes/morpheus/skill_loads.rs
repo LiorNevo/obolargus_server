@@ -79,6 +79,9 @@ pub async fn respond(
                 .as_deref()
                 .is_some_and(|content| load.content.as_deref() == Some(content))
         {
+            if turn.status == "awaiting_skill" {
+                crate::morpheus::engine::resume(state, turn_id);
+            }
             return Ok(Json(SkillLoadResponse {
                 load_id,
                 status: load.status,

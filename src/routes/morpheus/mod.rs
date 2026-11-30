@@ -979,12 +979,80 @@ mod tests {
             (ErrorCode::ApprovalDenied, StatusCode::CONFLICT),
             (ErrorCode::Infrastructure, StatusCode::INTERNAL_SERVER_ERROR),
             (ErrorCode::ToolFailed, StatusCode::BAD_REQUEST),
+            (ErrorCode::CompactionUnavailable, StatusCode::CONFLICT),
+            (ErrorCode::CompactionBusy, StatusCode::CONFLICT),
+            (ErrorCode::ContextOverflow, StatusCode::CONFLICT),
+            (ErrorCode::ContextWindowUnknown, StatusCode::CONFLICT),
+            (ErrorCode::SkillLoadConflict, StatusCode::CONFLICT),
+            (ErrorCode::SkillTooLarge, StatusCode::PAYLOAD_TOO_LARGE),
+            (
+                ErrorCode::SkillCatalogTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (ErrorCode::SkillChanged, StatusCode::UNPROCESSABLE_ENTITY),
+            (ErrorCode::SkillUnavailable, StatusCode::BAD_REQUEST),
+            (ErrorCode::SkillLoadNotFound, StatusCode::BAD_REQUEST),
         ];
         for (code, status) in cases {
             let error = ApiError::from(MorpheusError::provider(code, "detail"));
             assert_eq!(error.status, status, "{}", code.as_str());
             assert_eq!(error.code, code.as_str());
         }
+    }
+
+    #[test]
+    fn context_usage_uses_provider_anchors_and_estimates_without_one() {
+        let state = crate::AppState::new(
+            crate::config::AppConfig {
+                morpheus_context_window_tokens: 0,
+                ..crate::config::AppConfig::default()
+            },
+            None,
+        )
+        .expect("state");
+        let message = MessageRecord {
+            id: uuid::Uuid::new_v4(),
+            conversation_id: uuid::Uuid::new_v4(),
+            seq: 1,
+            role: "user".to_string(),
+            status: "complete".to_string(),
+            content: "hello world".to_string(),
+            kind: "text".to_string(),
+            metadata: serde_json::json!({}),
+            client_message_id: None,
+            error_code: None,
+            error_message: None,
+            context_trimmed: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            completed_at: Some(chrono::Utc::now()),
+        };
+        let estimated = build_context_usage_view(&state, None, std::slice::from_ref(&message))
+            .expect("estimated");
+        assert_eq!(estimated.source, "estimate");
+        assert!(!estimated.known_window);
+        assert!(estimated.estimated_tokens > 0);
+        assert_eq!(estimated.percentage, None);
+
+        let usage = UsageRecord {
+            id: uuid::Uuid::new_v4(),
+            conversation_id: message.conversation_id,
+            turn_id: uuid::Uuid::new_v4(),
+            message_id: message.id,
+            provider_call_index: 1,
+            model: "test".to_string(),
+            input_tokens: 10,
+            cached_tokens: 2,
+            output_tokens: 3,
+            reasoning_tokens: 1,
+            total_tokens: 16,
+            raw: serde_json::json!({}),
+            created_at: chrono::Utc::now(),
+        };
+        let measured = build_context_usage_view(&state, Some(&usage), &[]).expect("measured");
+        assert_eq!(measured.source, "provider");
+        assert_eq!(measured.measured_tokens, 16);
+        assert_eq!(measured.total_tokens, 16);
     }
 
     #[test]

@@ -45,3 +45,30 @@ pub fn kick(state: AppState, conversation_id: Uuid) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn kick_without_a_pool_returns_immediately() {
+        let state = crate::AppState::new(crate::config::AppConfig::default(), None).expect("state");
+        kick(state, Uuid::new_v4());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    #[tokio::test]
+    async fn kick_with_an_empty_queue_exits_cleanly() {
+        let Some((pool, _guard)) = obolargus_core::common::tx_pool().await else {
+            return;
+        };
+        let state = crate::AppState::new(crate::config::AppConfig::default(), Some(pool.clone()))
+            .expect("state");
+        let conversation =
+            persistence::create_conversation(&pool, "scheduler-test", Uuid::new_v4())
+                .await
+                .expect("conversation");
+        kick(state, conversation.id);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}

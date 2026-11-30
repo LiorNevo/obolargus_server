@@ -480,3 +480,36 @@ async fn prepare_and_summarize(
             .map(|usage| usage.output_tokens.min(i32::MAX as usize) as i32),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(window: usize, summary_model: &str) -> AppState {
+        let config = crate::config::AppConfig {
+            morpheus_context_window_tokens: window,
+            morpheus_compaction_model: summary_model.to_string(),
+            morpheus_model: "conversation-model".to_string(),
+            ..crate::config::AppConfig::default()
+        };
+        AppState::new(config, None).expect("state")
+    }
+
+    #[test]
+    fn ceiling_is_unknown_without_a_window() {
+        assert_eq!(ceiling(&state(0, "")), None);
+        assert!(ceiling(&state(20_000, "")).is_some());
+    }
+
+    #[test]
+    fn summary_model_falls_back_to_the_conversation_model() {
+        assert_eq!(summary_model(&state(0, "")), "conversation-model");
+        assert_eq!(summary_model(&state(0, "summary-model")), "summary-model");
+    }
+
+    #[test]
+    fn overflow_targets_are_ordered_and_bounded() {
+        assert_eq!(OVERFLOW_TARGETS, [0.85, 0.70, 0.50, 0.35]);
+        assert!(OVERFLOW_TARGETS.windows(2).all(|pair| pair[0] > pair[1]));
+    }
+}

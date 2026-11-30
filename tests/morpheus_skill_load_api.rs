@@ -491,3 +491,178 @@ async fn skill_load_ownership_and_state_are_enforced() {
         .expect("denied");
     assert_eq!(denied.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn unavailable_invalid_and_oversized_responses_are_rejected() {
+    let Some((pool, _guard)) = tx_pool().await else {
+        return;
+    };
+    let app =
+        router(AppState::new(config("http://127.0.0.1:9", 15), Some(pool.clone())).expect("state"));
+    let conversation = persistence::create_conversation(&pool, "skill-owner", Uuid::new_v4())
+        .await
+        .expect("conversation");
+    let (_user, _agent, turn) = persistence::create_turn(
+        &pool,
+        "skill-owner",
+        conversation.id,
+        "Question",
+        "skill-edge-message",
+    )
+    .await
+    .expect("turn");
+    persistence::set_turn_status(&pool, turn.id, "awaiting_skill", None, None, None)
+        .await
+        .expect("status");
+
+    let first = persistence::create_skill_load(
+        &pool,
+        turn.id,
+        "call-unavailable",
+        "market-review",
+        &skill::fingerprint("body"),
+        "automatic",
+        15,
+    )
+    .await
+    .expect("load");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/morpheus/turns/{}/skill-loads/{}",
+                    turn.id, first.id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"available": false, "message": "Deleted."}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("unavailable");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["status"], "unavailable");
+
+    let second = persistence::create_skill_load(
+        &pool,
+        turn.id,
+        "call-invalid",
+        "market-review",
+        &skill::fingerprint("body"),
+        "automatic",
+        15,
+    )
+    .await
+    .expect("load");
+    let invalid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/morpheus/turns/{}/skill-loads/{}",
+                    turn.id, second.id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"fingerprint": "not-hex", "content": "body"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("invalid");
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(invalid).await["error"]["code"],
+        "validation_error"
+    );
+
+    let third = persistence::create_skill_load(
+        &pool,
+        turn.id,
+        "call-large",
+        "market-review",
+        &skill::fingerprint("body"),
+        "automatic",
+        15,
+    )
+    .await
+    .expect("load");
+    let oversized = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/morpheus/turns/{}/skill-loads/{}",
+                    turn.id, third.id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "fingerprint": skill::fingerprint("body"),
+                        "content": "x".repeat(16_001),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("oversized");
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let loaded = persistence::create_skill_load(
+        &pool,
+        turn.id,
+        "call-loaded",
+        "market-review",
+        &skill::fingerprint("body"),
+        "automatic",
+        15,
+    )
+    .await
+    .expect("load");
+    persistence::complete_skill_load(&pool, turn.id, loaded.id, "body")
+        .await
+        .expect("complete");
+    let repeated = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/morpheus/turns/{}/skill-loads/{}",
+                    turn.id, loaded.id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"fingerprint": skill::fingerprint("body"), "content": "body"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("repeat");
+    assert_eq!(repeated.status(), StatusCode::OK);
+    let changed = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/morpheus/turns/{}/skill-loads/{}",
+                    turn.id, loaded.id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"fingerprint": skill::fingerprint("other"), "content": "other"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("changed");
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+}
