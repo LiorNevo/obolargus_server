@@ -265,8 +265,10 @@ async fn busy_and_empty_conversations_are_rejected() {
         )
         .await
         .expect("busy");
-    assert_eq!(busy.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(busy).await["error"]["code"], "compaction_busy");
+    assert_eq!(busy.status(), StatusCode::ACCEPTED);
+    let busy = body_json(busy).await;
+    assert_eq!(busy["id"].as_str(), Some(active.id.to_string().as_str()));
+    assert_eq!(busy["status"], "queued");
 
     let stopped = app
         .oneshot(
@@ -280,6 +282,76 @@ async fn busy_and_empty_conversations_are_rejected() {
         .expect("stop");
     assert_eq!(stopped.status(), StatusCode::OK);
     assert_eq!(body_json(stopped).await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn manual_compaction_queues_while_a_turn_is_active_and_runs_afterward() {
+    let Some((pool, _guard)) = tx_pool().await else {
+        return;
+    };
+    let summary = summary_text();
+    let provider = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({"choices": [{"message": {"content": summary}}]})),
+        )
+        .mount(&provider)
+        .await;
+    let owner = "compaction-api-queued";
+    let state =
+        AppState::new(app_config(owner, &provider.uri()), Some(pool.clone())).expect("state");
+    let app = router(state.clone());
+    let conversation = persistence::create_conversation(&pool, owner, Uuid::new_v4())
+        .await
+        .expect("conversation");
+    seed_turns(&pool, owner, conversation.id, 4).await;
+    let (_user, _agent, active) = persistence::create_turn(
+        &pool,
+        owner,
+        conversation.id,
+        "Question while compacting",
+        "queued-active-turn",
+    )
+    .await
+    .expect("active turn");
+    persistence::set_turn_status(&pool, active.id, "running", None, None, None)
+        .await
+        .expect("running turn");
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/morpheus/conversations/{}/compact",
+                    conversation.id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"client_compaction_id": "queued"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("compact");
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let body = body_json(response).await;
+    assert_eq!(body["status"], "queued");
+    let id: Uuid = body["id"].as_str().expect("id").parse().expect("uuid");
+    let queued = persistence::get_compaction(&pool, id)
+        .await
+        .expect("record")
+        .expect("compaction");
+    assert_eq!(queued.status, "queued");
+
+    persistence::set_turn_status(&pool, active.id, "completed", None, None, None)
+        .await
+        .expect("turn complete");
+    obolargus_server::morpheus::scheduler::kick(state, conversation.id);
+    let status = wait_for_status(&pool, id, "completed").await;
+    assert_eq!(status, "completed");
 }
 
 #[tokio::test]

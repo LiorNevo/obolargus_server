@@ -167,6 +167,7 @@ pub async fn stop(
     }
     state.morpheus.cancel_compaction(compaction_id);
     persistence::set_compaction_status(&pool, compaction_id, "cancelled", None, None).await?;
+    state.morpheus.remove_compaction(compaction_id);
     Ok(Json(StopCompactionResponse {
         compaction_id,
         status: "cancelled".to_string(),

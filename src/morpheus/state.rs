@@ -109,6 +109,11 @@ impl MorpheusState {
 
     /// Registers a cancellation handle for a manual compaction.
     pub fn register_compaction(&self, compaction_id: Uuid) -> CancellationToken {
+        if let Ok(map) = self.compaction_cancellations.lock()
+            && let Some(token) = map.get(&compaction_id)
+        {
+            return token.clone();
+        }
         let token = CancellationToken::new();
         if let Ok(mut map) = self.compaction_cancellations.lock() {
             map.insert(compaction_id, token.clone());

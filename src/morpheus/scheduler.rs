@@ -16,7 +16,7 @@ pub fn kick(state: AppState, conversation_id: Uuid) {
             return;
         };
         loop {
-            match persistence::has_active_compaction(&pool, conversation_id).await {
+            match persistence::has_running_compaction(&pool, conversation_id).await {
                 Ok(true) => break,
                 Err(error) => {
                     tracing::warn!(%error, conversation_id = %conversation_id, "morpheus scheduler compaction check failed");
@@ -31,14 +31,30 @@ pub fn kick(state: AppState, conversation_id: Uuid) {
                 Ok(Some(turn)) => {
                     crate::morpheus::engine::run(state.clone(), turn).await;
                     drop(permit);
+                    continue;
                 }
                 Ok(None) => {
                     drop(permit);
-                    break;
                 }
                 Err(error) => {
                     tracing::warn!(%error, conversation_id = %conversation_id, "morpheus scheduler claim failed");
                     drop(permit);
+                    break;
+                }
+            }
+            match persistence::claim_queued_compaction(&pool, conversation_id).await {
+                Ok(Some(compaction)) => {
+                    crate::morpheus::compaction::run_queued(
+                        state.clone(),
+                        pool.clone(),
+                        conversation_id,
+                        compaction.id,
+                    )
+                    .await;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(%error, conversation_id = %conversation_id, "morpheus scheduler compaction claim failed");
                     break;
                 }
             }

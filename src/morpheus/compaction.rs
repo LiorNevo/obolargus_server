@@ -44,32 +44,27 @@ pub async fn run_manual(
     {
         return Ok(existing);
     }
-    if persistence::has_active_turn(pool, conversation_id).await?
-        || persistence::queued_turn_count(pool, conversation_id).await? > 0
-    {
-        return Err(MorpheusError::Conflict(
-            "Morpheus is still working on a turn in this conversation.".to_string(),
-        ));
+    if let Some(active) = persistence::active_compaction(pool, conversation_id).await? {
+        crate::morpheus::scheduler::kick(state.clone(), conversation_id);
+        return Ok(active);
     }
-    if persistence::has_active_compaction(pool, conversation_id).await? {
-        return Err(MorpheusError::provider(
-            ErrorCode::CompactionBusy,
-            "compaction already running",
-        ));
-    }
-    let (messages, _) = persistence::list_messages(pool, conversation_id, 500).await?;
-    let boundary = persistence::latest_completed_compaction(pool, conversation_id)
-        .await?
-        .and_then(|record| record.boundary_seq);
-    let messages: Vec<_> = messages
-        .into_iter()
-        .filter(|message| boundary.is_none_or(|boundary| message.seq >= boundary))
-        .collect();
-    if split_history(&messages, state.config.morpheus_compaction_keep_tokens).is_none() {
-        return Err(MorpheusError::provider(
-            ErrorCode::CompactionUnavailable,
-            "nothing to compact",
-        ));
+    let busy = persistence::has_active_turn(pool, conversation_id).await?
+        || persistence::queued_turn_count(pool, conversation_id).await? > 0;
+    if !busy {
+        let (messages, _) = persistence::list_messages(pool, conversation_id, 500).await?;
+        let boundary = persistence::latest_completed_compaction(pool, conversation_id)
+            .await?
+            .and_then(|record| record.boundary_seq);
+        let messages: Vec<_> = messages
+            .into_iter()
+            .filter(|message| boundary.is_none_or(|boundary| message.seq >= boundary))
+            .collect();
+        if split_history(&messages, state.config.morpheus_compaction_keep_tokens).is_none() {
+            return Err(MorpheusError::provider(
+                ErrorCode::CompactionUnavailable,
+                "nothing to compact",
+            ));
+        }
     }
     let model = summary_model(state);
     let record = persistence::create_compaction(
@@ -81,22 +76,41 @@ pub async fn run_manual(
         &model,
     )
     .await?;
-    let state = state.clone();
-    let pool = pool.clone();
-    let id = record.id;
-    tokio::spawn(async move {
-        run_manual_task(state, pool, conversation_id, id).await;
-    });
+    // Register before returning so a queued compaction can be stopped while it
+    // waits for the conversation to become idle.
+    let _ = state.morpheus.register_compaction(record.id);
+    crate::morpheus::scheduler::kick(state.clone(), conversation_id);
     Ok(record)
 }
 
-async fn run_manual_task(
+/// Runs a compaction the scheduler has already claimed.
+pub async fn run_queued(
     state: AppState,
     pool: sqlx::PgPool,
     conversation_id: Uuid,
     compaction_id: Uuid,
 ) {
     let token = state.morpheus.register_compaction(compaction_id);
+    let status = persistence::get_compaction(&pool, compaction_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|record| record.status);
+    if token.is_cancelled() || status.as_deref() != Some("running") {
+        if token.is_cancelled() && status.as_deref() == Some("running") {
+            let _ = persistence::set_compaction_status(
+                &pool,
+                compaction_id,
+                CompactionStatus::Cancelled.as_str(),
+                None,
+                None,
+            )
+            .await;
+        }
+        state.morpheus.remove_compaction(compaction_id);
+        crate::morpheus::scheduler::kick(state, conversation_id);
+        return;
+    }
     let _ = compact_conversation(
         &state,
         &pool,
@@ -106,7 +120,7 @@ async fn run_manual_task(
         CompactionTrigger::Manual,
         Some(compaction_id),
         0,
-        Some(token.clone()),
+        Some(token),
     )
     .await;
     state.morpheus.remove_compaction(compaction_id);
@@ -123,6 +137,9 @@ pub async fn maybe_compact(
     estimated_tokens: usize,
 ) -> Result<bool, MorpheusError> {
     if !state.config.morpheus_compaction_enabled || !state.config.morpheus_compaction_auto {
+        return Ok(false);
+    }
+    if persistence::has_active_compaction(pool, conversation_id).await? {
         return Ok(false);
     }
     if state.morpheus.compacted_recently(conversation_id) {
