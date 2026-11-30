@@ -110,6 +110,16 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("post", "/api/automation/triggers/{trigger_id}/invoke"),
     ("put", "/api/automation/flows/{flow_id}/draft"),
     ("post", "/api/morpheus/conversations"),
+    (
+        "post",
+        "/api/morpheus/conversations/{conversation_id}/compact",
+    ),
+    (
+        "get",
+        "/api/morpheus/conversations/{conversation_id}/compactions",
+    ),
+    ("get", "/api/morpheus/compactions/{compaction_id}"),
+    ("post", "/api/morpheus/compactions/{compaction_id}/stop"),
     ("get", "/api/morpheus/conversations"),
     ("get", "/api/morpheus/conversations/{conversation_id}"),
     ("patch", "/api/morpheus/conversations/{conversation_id}"),
@@ -126,6 +136,10 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("get", "/api/morpheus/turns/{turn_id}/events"),
     ("post", "/api/morpheus/turns/{turn_id}/stop"),
     ("post", "/api/morpheus/turns/{turn_id}/retry"),
+    (
+        "post",
+        "/api/morpheus/turns/{turn_id}/skill-loads/{load_id}",
+    ),
     ("get", "/api/morpheus/status"),
     ("get", "/api/morpheus/tools"),
     ("post", "/api/morpheus/approvals/{approval_id}"),
@@ -264,6 +278,23 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 }
                 ("post", "/api/morpheus/conversations/{conversation_id}/messages") => {
                     ["202", "400", "409", "413"].into_iter().collect()
+                }
+                ("post", "/api/morpheus/conversations/{conversation_id}/compact") => {
+                    ["202", "400", "404", "409", "503"].into_iter().collect()
+                }
+                ("get", "/api/morpheus/conversations/{conversation_id}/compactions") => {
+                    ["200", "404"].into_iter().collect()
+                }
+                ("get", "/api/morpheus/compactions/{compaction_id}") => {
+                    ["200", "404"].into_iter().collect()
+                }
+                ("post", "/api/morpheus/compactions/{compaction_id}/stop") => {
+                    ["200", "404"].into_iter().collect()
+                }
+                ("post", "/api/morpheus/turns/{turn_id}/skill-loads/{load_id}") => {
+                    ["200", "400", "404", "409", "413", "422"]
+                        .into_iter()
+                        .collect()
                 }
                 ("get", "/api/morpheus/turns/{turn_id}") => ["200", "404"].into_iter().collect(),
                 ("get", "/api/morpheus/turns/{turn_id}/events") => {

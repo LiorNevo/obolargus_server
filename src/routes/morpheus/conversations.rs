@@ -11,8 +11,9 @@ use obolargus_core::morpheus::error::MorpheusError;
 use obolargus_core::morpheus::{persistence, surface_persistence};
 
 use super::{
-    ApiError, ApiResult, ConversationSummaryView, MessageView, SurfaceActionView, SurfaceView,
-    TurnSummaryView, conversation_summary, require_enabled, require_pool,
+    ApiError, ApiResult, CompactionView, ContextUsageView, ConversationSummaryView, MessageView,
+    SurfaceActionView, SurfaceView, TurnSummaryView, context_usage_view, conversation_summary,
+    require_enabled, require_pool,
 };
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -69,6 +70,10 @@ pub struct ConversationDetail {
     pub surfaces: Vec<SurfaceView>,
     /// Surface actions.
     pub surface_actions: Vec<SurfaceActionView>,
+    /// Completed and active checkpoints.
+    pub compactions: Vec<CompactionView>,
+    /// Current context usage.
+    pub context_usage: ContextUsageView,
     /// Whether older messages exist.
     pub has_more: bool,
 }
@@ -179,6 +184,12 @@ pub async fn get_conversation(
     let (messages, has_more) = persistence::list_messages(&pool, conversation_id, limit).await?;
     let turns = persistence::list_turns(&pool, conversation_id).await?;
     let message_count = persistence::count_messages(&pool, conversation_id).await?;
+    let compactions = persistence::list_compactions(&pool, &auth.owner_id, conversation_id, 20)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect::<Vec<CompactionView>>();
+    let context_usage = context_usage_view(&state, &pool, conversation_id, &messages).await?;
     let summary = ConversationSummaryView {
         id: conversation.id,
         title: conversation.title,
@@ -196,6 +207,8 @@ pub async fn get_conversation(
         turns: turns.into_iter().map(Into::into).collect(),
         surfaces: surface_views(&pool, conversation_id).await,
         surface_actions: surface_action_views(&pool, conversation_id).await,
+        compactions,
+        context_usage,
         has_more,
     }))
 }

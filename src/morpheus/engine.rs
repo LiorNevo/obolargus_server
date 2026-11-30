@@ -12,16 +12,21 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use obolargus_core::morpheus::approvals::{approval_context_hash, hash_json, standing_covers_tool};
-use obolargus_core::morpheus::context::build_context;
+use obolargus_core::morpheus::context::build_checkpointed_context;
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
 use obolargus_core::morpheus::model::{
     MessageStatus, StepKind, StepStatus, ToolCallRecord, ToolCallStatus, TurnRecord, TurnStatus,
 };
 use obolargus_core::morpheus::persistence;
+use obolargus_core::morpheus::skill as skill_rules;
 use obolargus_core::morpheus::surface_persistence;
+use obolargus_core::morpheus::usage::{estimate_messages, parse_usage};
 
 use crate::AppState;
-use crate::morpheus::provider::{tools_payload, tools_payload_with_surfaces};
+use crate::morpheus::compaction;
+use crate::morpheus::provider::{
+    add_skill_tool, is_context_overflow, tools_payload, tools_payload_with_surfaces,
+};
 use crate::morpheus::stream::{SseDecoder, StreamEvent, ToolCallDelta};
 use crate::morpheus::surfaces as surface_tools;
 
@@ -75,6 +80,11 @@ pub async fn run(state: AppState, turn: TurnRecord) {
         }
     }
     state.morpheus.remove_cancellation(turn.id);
+    if let Ok(current) = persistence::get_turn(&pool, turn.id).await
+        && matches!(current.status.as_str(), "completed" | "stopped" | "failed")
+    {
+        let _ = persistence::purge_skill_loads_for_turn(&pool, turn.id).await;
+    }
 }
 
 /// Resumes a turn after an approval decision.
@@ -143,6 +153,27 @@ async fn drive(
         if turn.provider_calls >= config.morpheus_max_provider_calls as i32 {
             return finish_limit(pool, &turn, "provider_calls").await;
         }
+        finalize_skill_loads(state, pool, &turn).await?;
+        let pending_skills = persistence::list_pending_skill_loads(pool, turn_id).await?;
+        if !pending_skills.is_empty() {
+            let _ = persistence::expire_skill_loads(pool, turn_id).await?;
+            finalize_skill_loads(state, pool, &turn).await?;
+            if !persistence::list_pending_skill_loads(pool, turn_id)
+                .await?
+                .is_empty()
+            {
+                persistence::set_turn_status(
+                    pool,
+                    turn_id,
+                    TurnStatus::AwaitingSkill.as_str(),
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(());
+            }
+        }
         rounds += 1;
         if rounds > config.morpheus_max_react_steps {
             return finish_limit(pool, &turn, "steps").await;
@@ -166,20 +197,64 @@ async fn drive(
 
         let agent = persistence::get_turn_agent_message(pool, turn_id).await?;
         let user = persistence::get_turn_user_message(pool, turn_id).await?;
-        let messages = build_provider_messages(state, pool, &turn, &user, &agent).await?;
-        let response = state
-            .morpheus
-            .provider
-            .chat(
-                &messages,
-                Some(if state.config.morpheus_surfaces_enabled {
-                    tools_payload_with_surfaces(&state.morpheus.catalog, &state.morpheus.surfaces)
-                } else {
-                    tools_payload(&state.morpheus.catalog)
-                }),
-                false,
-            )
-            .await?;
+        let mut messages = build_provider_messages(state, pool, &turn, &user, &agent).await?;
+        let estimate = messages
+            .as_array()
+            .map(|items| estimate_messages(items))
+            .unwrap_or_default();
+        if compaction::maybe_compact(
+            state,
+            pool,
+            turn_id,
+            turn.conversation_id,
+            user.seq,
+            estimate,
+        )
+        .await?
+        {
+            messages = build_provider_messages(state, pool, &turn, &user, &agent).await?;
+        }
+        let mut tools = if state.config.morpheus_surfaces_enabled {
+            tools_payload_with_surfaces(&state.morpheus.catalog, &state.morpheus.surfaces)
+        } else {
+            tools_payload(&state.morpheus.catalog)
+        };
+        if !persistence::list_turn_skills(pool, turn_id)
+            .await?
+            .is_empty()
+        {
+            add_skill_tool(&mut tools);
+        }
+        let mut overflow_attempts = 0_u32;
+        let response = loop {
+            match state
+                .morpheus
+                .provider
+                .chat(&messages, Some(tools.clone()), false)
+                .await
+            {
+                Ok(response) => break response,
+                Err(error)
+                    if is_context_overflow(&error)
+                        && config.morpheus_compaction_enabled
+                        && config.morpheus_compaction_auto
+                        && overflow_attempts < config.morpheus_compaction_max_attempts =>
+                {
+                    overflow_attempts += 1;
+                    let _ = compaction::compact_overflow(
+                        state,
+                        pool,
+                        turn_id,
+                        turn.conversation_id,
+                        user.seq,
+                        estimate,
+                    )
+                    .await?;
+                    messages = build_provider_messages(state, pool, &turn, &user, &agent).await?;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         persistence::increment_turn_provider_calls(pool, turn_id).await?;
         state.morpheus.set_health(true, None);
         persistence::set_message_status(
@@ -200,6 +275,7 @@ async fn drive(
         let idle = Duration::from_secs(config.morpheus_idle_timeout_seconds.max(1));
         let max_bytes = config.morpheus_max_answer_bytes;
         let mut finished = false;
+        let mut usage_event: Option<Value> = None;
 
         while !finished {
             if token.is_cancelled() {
@@ -243,7 +319,7 @@ async fn drive(
                         finished = true;
                         break;
                     }
-                    StreamEvent::Usage(_) => {}
+                    StreamEvent::Usage(value) => usage_event = Some(value),
                 }
             }
             if last_flush.elapsed() >= flush_every {
@@ -252,6 +328,21 @@ async fn drive(
             }
         }
         flush(pool, agent.id, &mut buffer).await?;
+        if let Some(raw) = usage_event
+            && let Some(parsed) = parse_usage(&raw)
+        {
+            let _ = persistence::insert_usage(
+                pool,
+                turn.conversation_id,
+                turn.id,
+                agent.id,
+                turn.provider_calls + 1,
+                &config.morpheus_model,
+                parsed,
+                raw,
+            )
+            .await;
+        }
 
         if tools.is_empty() {
             persistence::set_message_status(
@@ -291,6 +382,21 @@ async fn drive(
                 pool,
                 turn_id,
                 TurnStatus::AwaitingApproval.as_str(),
+                None,
+                None,
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
+        if !persistence::list_pending_skill_loads(pool, turn_id)
+            .await?
+            .is_empty()
+        {
+            persistence::set_turn_status(
+                pool,
+                turn_id,
+                TurnStatus::AwaitingSkill.as_str(),
                 None,
                 None,
                 None,
@@ -338,6 +444,49 @@ async fn handle_tool_calls(
         } else {
             serde_json::from_str(&tool.arguments).unwrap_or_else(|_| json!({ "__invalid": true }))
         };
+        if tool_id == "skill.load" {
+            let requested = arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let provider_call_id = if tool.provider_id.is_empty() {
+                format!("skill_{count}")
+            } else {
+                tool.provider_id.clone()
+            };
+            if !persistence::list_pending_skill_loads(pool, turn.id)
+                .await?
+                .is_empty()
+            {
+                let summary = "Only one skill can be loaded at a time; call again after this load."
+                    .to_string();
+                let call = persistence::insert_tool_call(
+                    pool,
+                    turn.id,
+                    &provider_call_id,
+                    "skill.load",
+                    1,
+                    json!({ "name": requested }),
+                    &summary,
+                    "read",
+                    ToolCallStatus::Succeeded.as_str(),
+                )
+                .await?;
+                persistence::finish_tool_call(
+                    pool,
+                    call.id,
+                    ToolCallStatus::Succeeded.as_str(),
+                    Some(&summary),
+                    false,
+                    None,
+                    None,
+                )
+                .await?;
+                continue;
+            }
+            request_skill_load(state, pool, turn, &provider_call_id, requested).await?;
+            continue;
+        }
         if surface_tools::classify(&tool_id).is_some() {
             let provider_call_id = if tool.provider_id.is_empty() {
                 surface_seq += 1;
@@ -576,6 +725,219 @@ async fn run_tool(
     Ok(())
 }
 
+async fn request_skill_load(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    turn: &TurnRecord,
+    provider_call_id: &str,
+    requested: &str,
+) -> Result<(), MorpheusError> {
+    let skills = persistence::list_turn_skills(pool, turn.id).await?;
+    let Some(entry) = skills.iter().find(|entry| entry.skill_name == requested) else {
+        let summary = format!("Skill `{requested}` is not available in this turn.");
+        let call = persistence::insert_tool_call(
+            pool,
+            turn.id,
+            provider_call_id,
+            "skill.load",
+            1,
+            json!({ "name": requested }),
+            &summary,
+            "read",
+            ToolCallStatus::Succeeded.as_str(),
+        )
+        .await?;
+        persistence::finish_tool_call(
+            pool,
+            call.id,
+            ToolCallStatus::Succeeded.as_str(),
+            Some(&summary),
+            false,
+            None,
+            None,
+        )
+        .await?;
+        let step = persistence::insert_step(
+            pool,
+            turn.id,
+            StepKind::Skill.as_str(),
+            StepStatus::Started.as_str(),
+            &format!("Skill unavailable: {requested}"),
+            Some(call.id),
+            json!({ "skill": requested, "status": "unavailable" }),
+        )
+        .await?;
+        persistence::finish_step(pool, step.id, StepStatus::Completed.as_str(), &summary).await?;
+        return Ok(());
+    };
+    let load = persistence::create_skill_load(
+        pool,
+        turn.id,
+        provider_call_id,
+        &entry.skill_name,
+        &entry.fingerprint,
+        "automatic",
+        state.config.morpheus_skill_request_timeout_seconds,
+    )
+    .await?;
+    persistence::insert_step(
+        pool,
+        turn.id,
+        StepKind::Skill.as_str(),
+        StepStatus::Started.as_str(),
+        &format!("Loading skill: {}", entry.skill_name),
+        Some(load.id),
+        json!({ "skill": entry.skill_name, "status": "requested" }),
+    )
+    .await?;
+    let state = state.clone();
+    let pool = pool.clone();
+    let turn_id = turn.id;
+    let timeout_seconds = state.config.morpheus_skill_request_timeout_seconds.max(1);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(timeout_seconds)).await;
+        let _ = persistence::expire_skill_loads(&pool, turn_id).await;
+        if let Ok(current) = persistence::get_turn(&pool, turn_id).await
+            && current.status == "awaiting_skill"
+        {
+            crate::morpheus::engine::resume(state, turn_id);
+        }
+    });
+    Ok(())
+}
+
+async fn finalize_skill_loads(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    turn: &TurnRecord,
+) -> Result<(), MorpheusError> {
+    let loads = persistence::list_skill_loads(pool, turn.id).await?;
+    if loads.is_empty() {
+        return Ok(());
+    }
+    let calls = persistence::list_tool_calls(pool, turn.id).await?;
+    let steps = persistence::list_steps(pool, turn.id).await?;
+    for load in loads {
+        if load.trigger == "attached" {
+            if !steps.iter().any(|step| step.ref_id == Some(load.id)) {
+                let step = persistence::insert_step(
+                    pool,
+                    turn.id,
+                    StepKind::Skill.as_str(),
+                    StepStatus::Started.as_str(),
+                    &format!("Attached skill: {}", load.skill_name),
+                    Some(load.id),
+                    json!({ "skill": load.skill_name, "status": load.status }),
+                )
+                .await?;
+                persistence::finish_step(
+                    pool,
+                    step.id,
+                    StepStatus::Completed.as_str(),
+                    &format!("Attached skill {} is available.", load.skill_name),
+                )
+                .await?;
+            }
+            continue;
+        }
+        if load.status == "requested" {
+            continue;
+        }
+        if calls
+            .iter()
+            .any(|call| call.provider_call_id == load.provider_call_id)
+        {
+            continue;
+        }
+        let (status, summary, error_code, error_message) = match load.status.as_str() {
+            "loaded" => {
+                let body = load.content.clone().unwrap_or_default();
+                let truncated: String = body
+                    .chars()
+                    .take(state.config.morpheus_skill_max_body_chars)
+                    .collect();
+                (ToolCallStatus::Succeeded.as_str(), truncated, None, None)
+            }
+            _ => {
+                let message = load
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "The skill is not available.".to_string());
+                (
+                    ToolCallStatus::Succeeded.as_str(),
+                    format!("Skill `{}` is unavailable: {message}", load.skill_name),
+                    None,
+                    None,
+                )
+            }
+        };
+        let call = persistence::insert_tool_call(
+            pool,
+            turn.id,
+            &load.provider_call_id,
+            "skill.load",
+            1,
+            json!({ "name": load.skill_name }),
+            &format!("Load skill {}", load.skill_name),
+            "read",
+            status,
+        )
+        .await?;
+        persistence::finish_tool_call(
+            pool,
+            call.id,
+            status,
+            Some(&summary),
+            false,
+            error_code,
+            error_message,
+        )
+        .await?;
+        let step = persistence::insert_step(
+            pool,
+            turn.id,
+            StepKind::Skill.as_str(),
+            StepStatus::Started.as_str(),
+            &format!("Skill: {}", load.skill_name),
+            Some(load.id),
+            json!({ "skill": load.skill_name, "status": load.status }),
+        )
+        .await?;
+        persistence::finish_step(
+            pool,
+            step.id,
+            if load.status == "loaded" {
+                StepStatus::Completed.as_str()
+            } else {
+                StepStatus::Failed.as_str()
+            },
+            &format!("Skill {}: {}", load.skill_name, load.status),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn attached_skill_prompt(
+    pool: &sqlx::PgPool,
+    turn_id: Uuid,
+) -> Result<String, MorpheusError> {
+    let loads = persistence::list_skill_loads(pool, turn_id).await?;
+    let mut blocks = Vec::new();
+    for load in loads
+        .iter()
+        .filter(|load| load.trigger == "attached" && load.status == "loaded")
+    {
+        if let Some(body) = load.content.as_deref() {
+            blocks.push(format!(
+                "<attached-skill name=\"{}\" fingerprint=\"{}\">\n{}\n</attached-skill>",
+                load.skill_name, load.fingerprint, body
+            ));
+        }
+    }
+    Ok(blocks.join("\n\n"))
+}
+
 fn surface_prompt(state: &AppState) -> String {
     if !state.config.morpheus_surfaces_enabled {
         return state.config.morpheus_system_prompt.clone();
@@ -597,14 +959,20 @@ async fn build_provider_messages(
     user: &obolargus_core::morpheus::model::MessageRecord,
     agent: &obolargus_core::morpheus::model::MessageRecord,
 ) -> Result<Value, MorpheusError> {
+    let checkpoint = persistence::latest_completed_compaction(pool, turn.conversation_id).await?;
+    let boundary = checkpoint.as_ref().and_then(|record| record.boundary_seq);
     let history = persistence::list_messages(pool, turn.conversation_id, 200)
         .await?
         .0
         .into_iter()
         .filter(|message| message.id != user.id && message.id != agent.id)
         .collect::<Vec<_>>();
-    let context = build_context(
+    let context = build_checkpointed_context(
         &surface_prompt(state),
+        checkpoint
+            .as_ref()
+            .and_then(|record| record.summary.as_deref()),
+        boundary,
         &history,
         &user.content,
         state.config.morpheus_max_context_messages,
@@ -618,6 +986,18 @@ async fn build_provider_messages(
         .iter()
         .map(|message| json!({ "role": message.role, "content": message.content }))
         .collect();
+    let skills = persistence::list_turn_skills(pool, turn.id).await?;
+    let catalog = skill_rules::catalog_prompt(&skills);
+    let attached = attached_skill_prompt(pool, turn.id).await?;
+    if !catalog.is_empty() || !attached.is_empty() {
+        messages.insert(
+            1,
+            json!({
+                "role": "system",
+                "content": format!("{catalog}\n\n{attached}").trim().to_string(),
+            }),
+        );
+    }
 
     let calls = persistence::list_tool_calls(pool, turn.id).await?;
     let terminal: Vec<&ToolCallRecord> = calls

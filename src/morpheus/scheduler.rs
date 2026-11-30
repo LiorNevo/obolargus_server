@@ -16,6 +16,14 @@ pub fn kick(state: AppState, conversation_id: Uuid) {
             return;
         };
         loop {
+            match persistence::has_active_compaction(&pool, conversation_id).await {
+                Ok(true) => break,
+                Err(error) => {
+                    tracing::warn!(%error, conversation_id = %conversation_id, "morpheus scheduler compaction check failed");
+                    break;
+                }
+                Ok(false) => {}
+            }
             let Ok(permit) = state.morpheus.semaphore.clone().acquire_owned().await else {
                 break;
             };

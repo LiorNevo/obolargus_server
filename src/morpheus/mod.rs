@@ -1,5 +1,7 @@
 //! Morpheus agent runtime: provider, durable turn engine, queue, recovery.
 
+/// Context compaction orchestration.
+pub mod compaction;
 /// Durable turn executor.
 pub mod engine;
 /// OmniRoute provider client.

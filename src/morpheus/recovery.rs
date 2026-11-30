@@ -36,6 +36,32 @@ pub async fn run(pool: &PgPool) -> Result<(), MorpheusError> {
     .execute(pool)
     .await
     .map_err(MorpheusError::db)?;
+    sqlx::query(
+        "UPDATE morpheus_compactions SET status = 'failed', error_code = 'interrupted', \
+                error_message = 'The compaction was interrupted. Try again.', \
+                completed_at = COALESCE(completed_at, NOW()), updated_at = NOW() \
+         WHERE status IN ('queued', 'running')",
+    )
+    .execute(pool)
+    .await
+    .map_err(MorpheusError::db)?;
+    sqlx::query(
+        "UPDATE morpheus_skill_loads SET status = 'timed_out', error_code = 'skill_unavailable', \
+                error_message = 'The browser did not provide the skill in time.', \
+                completed_at = COALESCE(completed_at, NOW()) \
+         WHERE status = 'requested' AND expires_at < NOW()",
+    )
+    .execute(pool)
+    .await
+    .map_err(MorpheusError::db)?;
+    sqlx::query(
+        "UPDATE morpheus_skill_loads SET content = NULL, content_bytes = 0 \
+         WHERE content IS NOT NULL AND turn_id IN ( \
+             SELECT id FROM morpheus_turns WHERE status IN ('completed','stopped','failed'))",
+    )
+    .execute(pool)
+    .await
+    .map_err(MorpheusError::db)?;
     sqlx::query("DELETE FROM morpheus_control_leases WHERE expires_at < NOW()")
         .execute(pool)
         .await

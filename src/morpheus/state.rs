@@ -37,6 +37,10 @@ pub struct MorpheusState {
     pub semaphore: Arc<Semaphore>,
     /// Per-turn cancellation handles.
     cancellations: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
+    /// Per-compaction cancellation handles.
+    compaction_cancellations: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
+    /// Last completed automatic/overflow compaction per conversation.
+    recent_compactions: Arc<Mutex<HashMap<Uuid, std::time::Instant>>>,
     /// Concurrent SSE viewers.
     pub sse_streams: AtomicU32,
     /// Cached provider health.
@@ -70,6 +74,8 @@ impl MorpheusState {
                 config.morpheus_max_concurrent_turns.max(1) as usize
             )),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
+            compaction_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            recent_compactions: Arc::new(Mutex::new(HashMap::new())),
             sse_streams: AtomicU32::new(0),
             health: Mutex::new(None),
             provider: OmniRouteClient::new(config)?,
@@ -98,6 +104,47 @@ impl MorpheusState {
     pub fn remove_cancellation(&self, turn_id: Uuid) {
         if let Ok(mut map) = self.cancellations.lock() {
             map.remove(&turn_id);
+        }
+    }
+
+    /// Registers a cancellation handle for a manual compaction.
+    pub fn register_compaction(&self, compaction_id: Uuid) -> CancellationToken {
+        let token = CancellationToken::new();
+        if let Ok(mut map) = self.compaction_cancellations.lock() {
+            map.insert(compaction_id, token.clone());
+        }
+        token
+    }
+
+    /// Cancels a manual compaction if it is live.
+    pub fn cancel_compaction(&self, compaction_id: Uuid) {
+        if let Ok(map) = self.compaction_cancellations.lock()
+            && let Some(token) = map.get(&compaction_id)
+        {
+            token.cancel();
+        }
+    }
+
+    /// Marks a compaction as recently completed for this conversation.
+    pub fn mark_recent_compaction(&self, conversation_id: Uuid) {
+        if let Ok(mut map) = self.recent_compactions.lock() {
+            map.insert(conversation_id, std::time::Instant::now());
+        }
+    }
+
+    /// True when an automatic compaction ran recently for this conversation.
+    pub fn compacted_recently(&self, conversation_id: Uuid) -> bool {
+        self.recent_compactions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&conversation_id).copied())
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30))
+    }
+
+    /// Removes a finished compaction's cancellation handle.
+    pub fn remove_compaction(&self, compaction_id: Uuid) {
+        if let Ok(mut map) = self.compaction_cancellations.lock() {
+            map.remove(&compaction_id);
         }
     }
 

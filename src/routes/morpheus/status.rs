@@ -31,8 +31,36 @@ pub struct StatusResponse {
     pub catalog: CatalogSummary,
     /// Surface capability summary.
     pub surfaces: SurfaceStatusSummary,
+    /// Compaction capability summary.
+    pub compaction: CompactionStatusSummary,
+    /// Skill capability summary.
+    pub skills: SkillStatusSummary,
     /// Limits.
     pub limits: StatusLimits,
+}
+
+/// Compaction capability summary.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CompactionStatusSummary {
+    /// Feature enabled.
+    pub enabled: bool,
+    /// Automatic threshold/overflow enabled.
+    pub auto: bool,
+    /// A context window is configured.
+    pub window_known: bool,
+    /// Retained-tail budget.
+    pub retained_tail_tokens: usize,
+}
+
+/// Skill capability summary.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SkillStatusSummary {
+    /// Skill support enabled.
+    pub enabled: bool,
+    /// Maximum catalog entries.
+    pub max_catalog_entries: usize,
+    /// Maximum body characters.
+    pub max_body_chars: usize,
 }
 
 /// Surface capability summary.
@@ -145,6 +173,17 @@ pub async fn get_status(State(state): State<AppState>) -> ApiResult<StatusRespon
             fingerprint: state.morpheus.surfaces.fingerprint().to_string(),
             component_count: state.morpheus.surfaces.enabled_count(),
             excluded_count: state.morpheus.surfaces.excluded_profiles().len(),
+        },
+        compaction: CompactionStatusSummary {
+            enabled: config.morpheus_enabled && config.morpheus_compaction_enabled,
+            auto: config.morpheus_compaction_auto,
+            window_known: config.morpheus_context_window_tokens > 0,
+            retained_tail_tokens: config.morpheus_compaction_keep_tokens,
+        },
+        skills: SkillStatusSummary {
+            enabled: config.morpheus_enabled,
+            max_catalog_entries: config.morpheus_skill_max_catalog_entries,
+            max_body_chars: config.morpheus_skill_max_body_chars,
         },
         limits: StatusLimits {
             max_message_chars: config.morpheus_max_message_chars,

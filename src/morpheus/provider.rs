@@ -10,8 +10,20 @@ use serde_json::{Value, json};
 
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
 use obolargus_core::morpheus::surfaces::SurfaceCatalog;
+use obolargus_core::morpheus::usage::{ProviderUsage, parse_usage};
 
 use crate::config::AppConfig;
+
+/// A non-streaming completion used for compaction summaries.
+#[derive(Debug, Clone)]
+pub struct Completion {
+    /// Generated text.
+    pub text: String,
+    /// Normalized usage when the provider supplied it.
+    pub usage: Option<ProviderUsage>,
+    /// Raw usage object for audit.
+    pub raw_usage: Option<Value>,
+}
 
 /// A configured provider client.
 #[derive(Debug, Clone)]
@@ -64,6 +76,7 @@ impl OmniRouteClient {
             "model": if vision { &self.vision_model } else { &self.text_model },
             "messages": messages,
             "stream": true,
+            "stream_options": { "include_usage": true },
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         });
@@ -90,6 +103,65 @@ impl OmniRouteClient {
         Err(map_status(status, &detail))
     }
 
+    /// The configured text model.
+    pub fn text_model(&self) -> &str {
+        &self.text_model
+    }
+
+    /// Sends a non-streaming completion for a compaction summary.
+    pub async fn complete(
+        &self,
+        messages: &Value,
+        max_tokens: u32,
+    ) -> Result<Completion, MorpheusError> {
+        let body = json!({
+            "model": self.text_model,
+            "messages": messages,
+            "stream": false,
+            "temperature": self.temperature,
+            "max_tokens": max_tokens,
+        });
+        let response = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().await.unwrap_or_default();
+            return Err(map_status(status, &detail));
+        }
+        let value: Value = response.json().await.map_err(|error| {
+            MorpheusError::provider(ErrorCode::ProviderBadResponse, error.to_string())
+        })?;
+        let text = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("message"))
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return Err(MorpheusError::provider(
+                ErrorCode::ProviderBadResponse,
+                "summary completion returned no text",
+            ));
+        }
+        let raw_usage = value.get("usage").filter(|usage| !usage.is_null()).cloned();
+        let usage = raw_usage.as_ref().and_then(parse_usage);
+        Ok(Completion {
+            text,
+            usage,
+            raw_usage,
+        })
+    }
+
     /// Probes the models endpoint for the status surface.
     pub async fn list_models(&self) -> Result<Value, MorpheusError> {
         let response = self
@@ -108,6 +180,26 @@ impl OmniRouteClient {
             MorpheusError::provider(ErrorCode::ProviderBadResponse, error.to_string())
         })
     }
+}
+
+/// Classifies provider errors that mean the request exceeded the context window.
+pub fn is_context_overflow(error: &MorpheusError) -> bool {
+    let MorpheusError::Provider { detail, .. } = error else {
+        return false;
+    };
+    let detail = detail.to_ascii_lowercase();
+    [
+        "context length",
+        "context window",
+        "maximum context",
+        "too many tokens",
+        "prompt is too long",
+        "request too large",
+        "payload too large",
+        "exceeds the maximum",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle))
 }
 
 fn map_reqwest(error: reqwest::Error) -> MorpheusError {
@@ -147,6 +239,27 @@ pub fn tools_payload(catalog: &obolargus_core::morpheus::tools::ToolCatalog) -> 
         })
         .collect();
     Value::Array(items)
+}
+
+/// Adds the synthetic skill-load tool when the turn has a catalog.
+pub fn add_skill_tool(tools: &mut Value) {
+    if let Some(items) = tools.as_array_mut() {
+        items.push(json!({
+            "type": "function",
+            "function": {
+                "name": "skill__load",
+                "description": "Load the full body of one enabled skill by its exact catalog name. Use only when the skill applies to the current request.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "minLength": 1, "maxLength": 64}
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            }
+        }));
+    }
 }
 
 /// Adds the presentation-only surface tools to the provider payload.

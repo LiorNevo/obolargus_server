@@ -16,8 +16,8 @@ use obolargus_core::morpheus::persistence;
 use obolargus_core::morpheus::surface_persistence;
 
 use super::{
-    ApiError, MessageView, SurfaceActionView, SurfaceView, TurnSummaryView, require_enabled,
-    require_pool,
+    ApiError, CompactionView, MessageView, SkillLoadView, SurfaceActionView, SurfaceView,
+    TurnSummaryView, context_usage_view, require_enabled, require_pool,
 };
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -32,6 +32,7 @@ impl Drop for StreamGuard {
 }
 
 struct StreamState {
+    app: AppState,
     pool: sqlx::PgPool,
     catalog: std::sync::Arc<obolargus_core::morpheus::tools::ToolCatalog>,
     turn_id: Uuid,
@@ -47,7 +48,17 @@ struct StreamState {
     last_surface_revisions: HashMap<Uuid, i32>,
     last_surface_status: HashMap<Uuid, String>,
     seen_action_ids: HashSet<Uuid>,
+    seen_compaction_ids: HashSet<Uuid>,
+    seen_skill_loads: HashMap<Uuid, String>,
+    last_context: Option<String>,
+    owner: String,
     _guard: StreamGuard,
+}
+
+impl StreamState {
+    fn turn_owner(&self) -> String {
+        self.owner.clone()
+    }
 }
 
 async fn fill(current: &mut StreamState) {
@@ -76,11 +87,46 @@ async fn fill(current: &mut StreamState) {
             .map(|surface| (surface.id, surface.status.clone()))
             .collect();
         current.seen_action_ids = actions.iter().map(|action| action.id).collect();
+        let compactions: Vec<CompactionView> = persistence::list_compactions(
+            &current.pool,
+            &current.turn_owner(),
+            turn.conversation_id,
+            20,
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        current.seen_compaction_ids = compactions.iter().map(|item| item.id).collect();
+        let skill_loads: Vec<SkillLoadView> =
+            persistence::list_skill_loads(&current.pool, current.turn_id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect();
+        current.seen_skill_loads = skill_loads
+            .iter()
+            .map(|load| (load.id, load.status.clone()))
+            .collect();
+        let messages = persistence::list_messages(&current.pool, turn.conversation_id, 200)
+            .await
+            .ok()
+            .map(|(items, _)| items)
+            .unwrap_or_default();
+        let context_usage =
+            context_usage_view(&current.app, &current.pool, turn.conversation_id, &messages)
+                .await
+                .ok();
         let payload = json!({
             "turn": TurnSummaryView::from(turn.clone()),
             "agent_message": MessageView::from(message),
             "surfaces": surfaces,
             "surface_actions": actions,
+            "compactions": compactions,
+            "context_usage": context_usage,
+            "skill_loads": skill_loads,
         });
         current
             .pending
@@ -157,6 +203,79 @@ async fn fill(current: &mut StreamState) {
                 .to_string(),
             ),
         );
+    }
+    if !current.pending.is_empty() {
+        return;
+    }
+
+    if let Ok(loads) = persistence::list_skill_loads(&current.pool, current.turn_id).await {
+        for load in loads {
+            let view = SkillLoadView::from(load);
+            let previous = current.seen_skill_loads.get(&view.id).cloned();
+            if previous.as_deref() == Some(view.status.as_str()) {
+                continue;
+            }
+            let event = if view.status == "requested" {
+                "skill.request"
+            } else {
+                "skill.resolved"
+            };
+            current.pending.push_back(
+                Event::default().event(event).data(
+                    json!({
+                        "turn_id": current.turn_id,
+                        "load": view,
+                    })
+                    .to_string(),
+                ),
+            );
+            current.seen_skill_loads.insert(view.id, view.status);
+        }
+    }
+    if !current.pending.is_empty() {
+        return;
+    }
+
+    if let Ok(compactions) = persistence::list_compactions(
+        &current.pool,
+        &current.turn_owner(),
+        turn.conversation_id,
+        20,
+    )
+    .await
+    {
+        for compaction in compactions {
+            if current.seen_compaction_ids.insert(compaction.id) {
+                current.pending.push_back(
+                    Event::default().event("compaction").data(
+                        json!({
+                            "turn_id": current.turn_id,
+                            "compaction": CompactionView::from(compaction),
+                        })
+                        .to_string(),
+                    ),
+                );
+            }
+        }
+    }
+    if !current.pending.is_empty() {
+        return;
+    }
+
+    if let Ok((messages, _)) =
+        persistence::list_messages(&current.pool, turn.conversation_id, 200).await
+        && let Ok(usage) =
+            context_usage_view(&current.app, &current.pool, turn.conversation_id, &messages).await
+    {
+        let encoded = serde_json::to_string(&usage).unwrap_or_default();
+        if current.last_context.as_deref() != Some(encoded.as_str()) {
+            current.last_context = Some(encoded);
+            current.pending.push_back(
+                Event::default().event("context").data(
+                    json!({ "turn_id": current.turn_id, "context_usage": usage }).to_string(),
+                ),
+            );
+        }
     }
     if !current.pending.is_empty() {
         return;
@@ -315,7 +434,9 @@ pub async fn stream_events(
         ));
     }
 
+    let owner = auth.owner_id.clone();
     let initial = StreamState {
+        app: state.clone(),
         pool,
         catalog: state.morpheus.catalog.clone(),
         turn_id,
@@ -331,6 +452,10 @@ pub async fn stream_events(
         last_surface_revisions: HashMap::new(),
         last_surface_status: HashMap::new(),
         seen_action_ids: HashSet::new(),
+        seen_compaction_ids: HashSet::new(),
+        seen_skill_loads: HashMap::new(),
+        last_context: None,
+        owner,
         _guard: StreamGuard(state.morpheus.clone()),
     };
 

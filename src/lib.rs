@@ -241,6 +241,11 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
             routes::morpheus::conversations::delete_conversation
         ))
         .routes(routes!(routes::morpheus::messages::send_message))
+        .routes(routes!(routes::morpheus::compactions::compact))
+        .routes(routes!(routes::morpheus::compactions::list))
+        .routes(routes!(routes::morpheus::compactions::get))
+        .routes(routes!(routes::morpheus::compactions::stop))
+        .routes(routes!(routes::morpheus::skill_loads::respond))
         .routes(routes!(routes::morpheus::turns::get_turn))
         .routes(routes!(routes::morpheus::turns::stop_turn))
         .routes(routes!(routes::morpheus::turns::retry_turn))

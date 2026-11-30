@@ -262,6 +262,45 @@ pub struct AppConfig {
     /// Prompt character budget.
     #[envconfig(from = "MORPHEUS_MAX_CONTEXT_CHARS", default = "48000")]
     pub morpheus_max_context_chars: usize,
+    /// Enables the compaction feature (automatic, manual, and overflow).
+    #[envconfig(from = "MORPHEUS_COMPACTION_ENABLED", default = "true")]
+    pub morpheus_compaction_enabled: bool,
+    /// Enables threshold and overflow compaction; manual remains available.
+    #[envconfig(from = "MORPHEUS_COMPACTION_AUTO", default = "true")]
+    pub morpheus_compaction_auto: bool,
+    /// Fallback model context window; 0 means unknown.
+    #[envconfig(from = "MORPHEUS_CONTEXT_WINDOW_TOKENS", default = "0")]
+    pub morpheus_context_window_tokens: usize,
+    /// Share of the window kept free for the reply and maintenance.
+    #[envconfig(from = "MORPHEUS_CONTEXT_RESERVE_SHARE", default = "0.15")]
+    pub morpheus_context_reserve_share: f64,
+    /// Minimum reserve when the window can afford it.
+    #[envconfig(from = "MORPHEUS_CONTEXT_RESERVE_MIN_TOKENS", default = "16000")]
+    pub morpheus_context_reserve_min_tokens: usize,
+    /// Verbatim retained-tail token budget.
+    #[envconfig(from = "MORPHEUS_COMPACTION_KEEP_TOKENS", default = "15000")]
+    pub morpheus_compaction_keep_tokens: usize,
+    /// Summary model; empty means the conversation model.
+    #[envconfig(from = "MORPHEUS_COMPACTION_MODEL", default = "")]
+    pub morpheus_compaction_model: String,
+    /// Summary call timeout.
+    #[envconfig(from = "MORPHEUS_COMPACTION_TIMEOUT_SECONDS", default = "120")]
+    pub morpheus_compaction_timeout_seconds: u64,
+    /// Bounded overflow recovery attempts.
+    #[envconfig(from = "MORPHEUS_COMPACTION_MAX_ATTEMPTS", default = "4")]
+    pub morpheus_compaction_max_attempts: u32,
+    /// Stored summary size cap.
+    #[envconfig(from = "MORPHEUS_COMPACTION_MAX_SUMMARY_BYTES", default = "262144")]
+    pub morpheus_compaction_max_summary_bytes: usize,
+    /// Maximum enabled skills in one turn catalog.
+    #[envconfig(from = "MORPHEUS_SKILL_MAX_CATALOG_ENTRIES", default = "100")]
+    pub morpheus_skill_max_catalog_entries: usize,
+    /// Maximum skill body characters.
+    #[envconfig(from = "MORPHEUS_SKILL_MAX_BODY_CHARS", default = "16000")]
+    pub morpheus_skill_max_body_chars: usize,
+    /// Browser skill-load response timeout.
+    #[envconfig(from = "MORPHEUS_SKILL_REQUEST_TIMEOUT_SECONDS", default = "15")]
+    pub morpheus_skill_request_timeout_seconds: u64,
     /// Maximum stored answer bytes.
     #[envconfig(from = "MORPHEUS_MAX_ANSWER_BYTES", default = "262144")]
     pub morpheus_max_answer_bytes: usize,
@@ -484,6 +523,19 @@ impl Default for AppConfig {
             morpheus_max_message_bytes: 32_768,
             morpheus_max_context_messages: 20,
             morpheus_max_context_chars: 48_000,
+            morpheus_compaction_enabled: true,
+            morpheus_compaction_auto: true,
+            morpheus_context_window_tokens: 0,
+            morpheus_context_reserve_share: 0.15,
+            morpheus_context_reserve_min_tokens: 16_000,
+            morpheus_compaction_keep_tokens: 15_000,
+            morpheus_compaction_model: String::new(),
+            morpheus_compaction_timeout_seconds: 120,
+            morpheus_compaction_max_attempts: 4,
+            morpheus_compaction_max_summary_bytes: 262_144,
+            morpheus_skill_max_catalog_entries: 100,
+            morpheus_skill_max_body_chars: 16_000,
+            morpheus_skill_request_timeout_seconds: 15,
             morpheus_max_answer_bytes: 262_144,
             morpheus_max_react_steps: 12,
             morpheus_max_provider_calls: 12,
@@ -833,6 +885,74 @@ impl AppConfig {
                 self.morpheus_approval_timeout_seconds,
                 30,
                 3_600,
+            ),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Load(format!(
+                    "{name} must be in {min}..={max} (got {value})"
+                )));
+            }
+        }
+        if !(0.0..=0.9).contains(&self.morpheus_context_reserve_share) {
+            return Err(ConfigError::Load(
+                "MORPHEUS_CONTEXT_RESERVE_SHARE must be in 0.0..=0.9".to_string(),
+            ));
+        }
+        if self.morpheus_context_window_tokens != 0
+            && !(1_000..=10_000_000).contains(&self.morpheus_context_window_tokens)
+        {
+            return Err(ConfigError::Load(
+                "MORPHEUS_CONTEXT_WINDOW_TOKENS must be 0 or in 1000..=10000000".to_string(),
+            ));
+        }
+        for (name, value, min, max) in [
+            (
+                "MORPHEUS_CONTEXT_RESERVE_MIN_TOKENS",
+                self.morpheus_context_reserve_min_tokens as u64,
+                0,
+                1_000_000,
+            ),
+            (
+                "MORPHEUS_COMPACTION_KEEP_TOKENS",
+                self.morpheus_compaction_keep_tokens as u64,
+                100,
+                1_000_000,
+            ),
+            (
+                "MORPHEUS_COMPACTION_TIMEOUT_SECONDS",
+                self.morpheus_compaction_timeout_seconds,
+                1,
+                600,
+            ),
+            (
+                "MORPHEUS_COMPACTION_MAX_ATTEMPTS",
+                u64::from(self.morpheus_compaction_max_attempts),
+                1,
+                10,
+            ),
+            (
+                "MORPHEUS_COMPACTION_MAX_SUMMARY_BYTES",
+                self.morpheus_compaction_max_summary_bytes as u64,
+                1_024,
+                4_194_304,
+            ),
+            (
+                "MORPHEUS_SKILL_MAX_CATALOG_ENTRIES",
+                self.morpheus_skill_max_catalog_entries as u64,
+                1,
+                500,
+            ),
+            (
+                "MORPHEUS_SKILL_MAX_BODY_CHARS",
+                self.morpheus_skill_max_body_chars as u64,
+                100,
+                100_000,
+            ),
+            (
+                "MORPHEUS_SKILL_REQUEST_TIMEOUT_SECONDS",
+                self.morpheus_skill_request_timeout_seconds,
+                1,
+                300,
             ),
         ] {
             if !(min..=max).contains(&value) {
@@ -1437,5 +1557,24 @@ mod tests {
             missing.to_string(),
             "AUTH_ENABLED is true but JWT_SECRET is not set"
         );
+    }
+
+    #[test]
+    fn compaction_and_skill_settings_are_validated() {
+        let mut config = AppConfig::init_from_hashmap(&map()).unwrap();
+        assert_eq!(config.validate(), Ok(()));
+        config.morpheus_context_reserve_share = 0.95;
+        assert!(config.validate().is_err());
+        config.morpheus_context_reserve_share = 0.15;
+        config.morpheus_context_window_tokens = 500;
+        assert!(config.validate().is_err());
+        config.morpheus_context_window_tokens = 0;
+        config.morpheus_compaction_keep_tokens = 0;
+        assert!(config.validate().is_err());
+        config.morpheus_compaction_keep_tokens = 15_000;
+        config.morpheus_skill_max_body_chars = 0;
+        assert!(config.validate().is_err());
+        config.morpheus_skill_max_body_chars = 16_000;
+        assert_eq!(config.validate(), Ok(()));
     }
 }

@@ -10,8 +10,9 @@ use obolargus_core::morpheus::model::{MessageStatus, TurnStatus};
 use obolargus_core::morpheus::{persistence, surface_persistence};
 
 use super::{
-    ApiError, MessageView, StepView, SurfaceActionView, SurfaceView, ToolCallView, TurnSummaryView,
-    UiActionView, require_enabled, require_pool,
+    ApiError, CompactionView, ContextUsageView, MessageView, SkillLoadView, SkillView, StepView,
+    SurfaceActionView, SurfaceView, ToolCallView, TurnSummaryView, UiActionView,
+    context_usage_view, require_enabled, require_pool,
 };
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -33,6 +34,14 @@ pub struct TurnDetail {
     pub surface_actions: Vec<SurfaceActionView>,
     /// UI actions.
     pub ui_actions: Vec<UiActionView>,
+    /// Enabled skill metadata snapshot.
+    pub skills: Vec<SkillView>,
+    /// Turn-scoped skill loads.
+    pub skill_loads: Vec<SkillLoadView>,
+    /// Conversation checkpoints.
+    pub compactions: Vec<CompactionView>,
+    /// Current context usage.
+    pub context_usage: ContextUsageView,
 }
 
 /// Reads a turn.
@@ -55,6 +64,16 @@ pub async fn get_turn(
     let steps = persistence::list_steps(&pool, turn_id).await?;
     let tool_calls = persistence::list_tool_calls(&pool, turn_id).await?;
     let ui_actions = persistence::list_ui_actions(&pool, turn_id).await?;
+    let skills = persistence::list_turn_skills(&pool, turn_id).await?;
+    let skill_loads = persistence::list_skill_loads(&pool, turn_id).await?;
+    let compactions =
+        persistence::list_compactions(&pool, &auth.owner_id, turn.conversation_id, 20)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<CompactionView>>();
+    let (messages, _) = persistence::list_messages(&pool, turn.conversation_id, 200).await?;
+    let context_usage = context_usage_view(&state, &pool, turn.conversation_id, &messages).await?;
     let surfaces = surface_views(&pool, turn_id).await;
     let surface_actions = surface_persistence::list_surface_actions_for_turn(&pool, turn_id)
         .await
@@ -70,6 +89,10 @@ pub async fn get_turn(
         surfaces,
         surface_actions,
         ui_actions: ui_actions.into_iter().map(Into::into).collect(),
+        skills: skills.into_iter().map(Into::into).collect(),
+        skill_loads: skill_loads.into_iter().map(Into::into).collect(),
+        compactions,
+        context_usage,
     }))
 }
 

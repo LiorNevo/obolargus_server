@@ -2,9 +2,11 @@
 
 pub mod approvals;
 pub mod catalog;
+pub mod compactions;
 pub mod conversations;
 pub mod events;
 pub mod messages;
+pub mod skill_loads;
 pub mod status;
 pub mod surfaces;
 pub mod turns;
@@ -20,11 +22,14 @@ use uuid::Uuid;
 
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
 use obolargus_core::morpheus::model::{
-    ApprovalRecord, ConversationRecord, ConversationSummaryRecord, MessageRecord,
-    ObservationRecord, StepRecord, SurfaceActionRecord, SurfaceRecord, SurfaceRevisionRecord,
-    ToolCallRecord, TurnRecord, UiActionRecord,
+    ApprovalRecord, CompactionRecord, ConversationRecord, ConversationSummaryRecord, MessageRecord,
+    ObservationRecord, SkillLoadRecord, StepRecord, SurfaceActionRecord, SurfaceRecord,
+    SurfaceRevisionRecord, ToolCallRecord, TurnRecord, TurnSkillRecord, UiActionRecord,
+    UsageRecord,
 };
+use obolargus_core::morpheus::persistence;
 use obolargus_core::morpheus::surfaces::SurfaceProfile;
+use obolargus_core::morpheus::usage::{context_ceiling, estimate_text};
 
 use crate::AppState;
 
@@ -107,7 +112,16 @@ impl From<MorpheusError> for ApiError {
             ErrorCode::StaleSurface
             | ErrorCode::ContinueRequired
             | ErrorCode::SurfaceUnavailable
-            | ErrorCode::IdempotencyConflict => StatusCode::CONFLICT,
+            | ErrorCode::IdempotencyConflict
+            | ErrorCode::CompactionUnavailable
+            | ErrorCode::CompactionBusy
+            | ErrorCode::ContextOverflow
+            | ErrorCode::ContextWindowUnknown
+            | ErrorCode::SkillLoadConflict => StatusCode::CONFLICT,
+            ErrorCode::SkillTooLarge | ErrorCode::SkillCatalogTooLarge => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            ErrorCode::SkillChanged => StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::Infrastructure => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };
@@ -194,6 +208,8 @@ pub struct MessageView {
     pub id: Uuid,
     /// Conversation id.
     pub conversation_id: Uuid,
+    /// Transcript sequence.
+    pub seq: i64,
     /// Role.
     pub role: String,
     /// Status.
@@ -230,6 +246,7 @@ impl From<MessageRecord> for MessageView {
         Self {
             id: record.id,
             conversation_id: record.conversation_id,
+            seq: record.seq,
             role: record.role,
             status: record.status,
             content: record.content,
@@ -299,6 +316,236 @@ impl From<TurnRecord> for TurnSummaryView {
             created_at: record.created_at,
             started_at: record.started_at,
             ended_at: record.ended_at,
+        }
+    }
+}
+
+/// Checkpoint projection.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CompactionView {
+    /// Compaction id.
+    pub id: Uuid,
+    /// Conversation id.
+    pub conversation_id: Uuid,
+    /// Triggering turn.
+    pub turn_id: Option<Uuid>,
+    /// `automatic`, `manual`, or `overflow`.
+    pub trigger: String,
+    /// Lifecycle state.
+    pub status: String,
+    /// Summary model.
+    pub model: String,
+    /// Structured summary.
+    pub summary: Option<String>,
+    /// First retained user-message sequence.
+    pub boundary_seq: Option<i64>,
+    /// Last covered sequence.
+    pub covered_through_seq: Option<i64>,
+    /// Estimate before.
+    pub estimated_tokens_before: Option<i32>,
+    /// Estimate after.
+    pub estimated_tokens_after: Option<i32>,
+    /// Summary input tokens.
+    pub provider_input_tokens: Option<i32>,
+    /// Summary output tokens.
+    pub provider_output_tokens: Option<i32>,
+    /// Failure.
+    pub error: Option<ErrorBody>,
+    /// Created.
+    pub created_at: DateTime<Utc>,
+    /// Started.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Completed.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl From<CompactionRecord> for CompactionView {
+    fn from(record: CompactionRecord) -> Self {
+        let error = record.error_code.clone().map(|code| ErrorBody {
+            code,
+            message: record
+                .error_message
+                .clone()
+                .unwrap_or_else(|| "Compaction failed.".to_string()),
+            details: None,
+        });
+        Self {
+            id: record.id,
+            conversation_id: record.conversation_id,
+            turn_id: record.turn_id,
+            trigger: record.trigger,
+            status: record.status,
+            model: record.model,
+            summary: record.summary,
+            boundary_seq: record.boundary_seq,
+            covered_through_seq: record.covered_through_seq,
+            estimated_tokens_before: record.estimated_tokens_before,
+            estimated_tokens_after: record.estimated_tokens_after,
+            provider_input_tokens: record.provider_input_tokens,
+            provider_output_tokens: record.provider_output_tokens,
+            error,
+            created_at: record.created_at,
+            started_at: record.started_at,
+            completed_at: record.completed_at,
+        }
+    }
+}
+
+/// Context-usage projection.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ContextUsageView {
+    /// Provider-reported prompt footprint.
+    pub measured_tokens: i64,
+    /// Estimated content since the anchor.
+    pub estimated_tokens: i64,
+    /// Total estimate.
+    pub total_tokens: i64,
+    /// Known window.
+    pub window_tokens: Option<usize>,
+    /// Usable ceiling.
+    pub ceiling_tokens: Option<usize>,
+    /// Reserved headroom.
+    pub reserve_tokens: usize,
+    /// Percentage of the ceiling.
+    pub percentage: Option<f64>,
+    /// Whether the window is known.
+    pub known_window: bool,
+    /// `provider` or `estimate`.
+    pub source: String,
+}
+
+/// Builds the context-usage view for a conversation projection.
+pub async fn context_usage_view(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    conversation_id: Uuid,
+    messages: &[MessageRecord],
+) -> Result<ContextUsageView, MorpheusError> {
+    let usage =
+        persistence::latest_usage(pool, conversation_id, &state.config.morpheus_model).await?;
+    build_context_usage_view(state, usage.as_ref(), messages)
+}
+
+fn build_context_usage_view(
+    state: &AppState,
+    usage: Option<&UsageRecord>,
+    messages: &[MessageRecord],
+) -> Result<ContextUsageView, MorpheusError> {
+    let measured = usage
+        .map(|record| {
+            let reported = record.total_tokens as i64;
+            if reported > 0 {
+                reported
+            } else {
+                record.input_tokens as i64
+                    + record.output_tokens as i64
+                    + record.reasoning_tokens as i64
+            }
+        })
+        .unwrap_or(0)
+        .max(0);
+    let estimated_content: i64 = messages
+        .iter()
+        .filter(|message| usage.is_none_or(|record| message.created_at > record.created_at))
+        .map(|message| estimate_text(&message.content) as i64)
+        .sum();
+    let total = measured.saturating_add(estimated_content);
+    let window = state.config.morpheus_context_window_tokens;
+    let ceiling = context_ceiling(
+        window,
+        state.config.morpheus_context_reserve_share,
+        state.config.morpheus_context_reserve_min_tokens,
+        state.config.morpheus_max_tokens as usize,
+    );
+    let reserve = window.saturating_sub(ceiling.unwrap_or(window));
+    let percentage = ceiling.map(|ceiling| {
+        if ceiling == 0 {
+            0.0
+        } else {
+            ((total as f64 / ceiling as f64) * 100.0 * 100.0).round() / 100.0
+        }
+    });
+    Ok(ContextUsageView {
+        measured_tokens: measured,
+        estimated_tokens: estimated_content,
+        total_tokens: total,
+        window_tokens: (window > 0).then_some(window),
+        ceiling_tokens: ceiling,
+        reserve_tokens: reserve,
+        percentage,
+        known_window: ceiling.is_some(),
+        source: if measured > 0 { "provider" } else { "estimate" }.to_string(),
+    })
+}
+
+/// Turn-skill metadata view.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SkillView {
+    /// Lowercase hyphenated name.
+    pub name: String,
+    /// Catalog description.
+    pub description: String,
+    /// Body fingerprint.
+    pub fingerprint: String,
+    /// Explicitly attached.
+    pub attached: bool,
+}
+
+impl From<TurnSkillRecord> for SkillView {
+    fn from(record: TurnSkillRecord) -> Self {
+        Self {
+            name: record.skill_name,
+            description: record.description,
+            fingerprint: record.fingerprint,
+            attached: record.attached,
+        }
+    }
+}
+
+/// Turn-scoped skill load view; never includes the body.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SkillLoadView {
+    /// Load id.
+    pub id: Uuid,
+    /// Turn id.
+    pub turn_id: Uuid,
+    /// Skill name.
+    pub skill_name: String,
+    /// Expected body fingerprint.
+    pub fingerprint: String,
+    /// `automatic` or `attached`.
+    pub trigger: String,
+    /// Lifecycle state.
+    pub status: String,
+    /// Failure.
+    pub error: Option<ErrorBody>,
+    /// Request instant.
+    pub requested_at: DateTime<Utc>,
+    /// Browser response instant.
+    pub responded_at: Option<DateTime<Utc>>,
+    /// Terminal instant.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl From<SkillLoadRecord> for SkillLoadView {
+    fn from(record: SkillLoadRecord) -> Self {
+        Self {
+            id: record.id,
+            turn_id: record.turn_id,
+            skill_name: record.skill_name,
+            fingerprint: record.fingerprint,
+            trigger: record.trigger,
+            status: record.status,
+            error: record.error_code.map(|code| ErrorBody {
+                code,
+                message: record
+                    .error_message
+                    .unwrap_or_else(|| "The skill is not available.".to_string()),
+                details: None,
+            }),
+            requested_at: record.requested_at,
+            responded_at: record.responded_at,
+            completed_at: record.completed_at,
         }
     }
 }
