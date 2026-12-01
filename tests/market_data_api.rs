@@ -657,17 +657,14 @@ async fn load_range_rejects_a_reversed_range() {
 /// A future end date is rejected before the pool is consulted.
 #[tokio::test]
 async fn load_range_rejects_a_future_end_date() {
-    let future = (chrono::Utc::now().date_naive() + chrono::Duration::days(2))
+    let future = (chrono::Utc::now().date_naive() + chrono::Duration::days(1))
         .format("%Y-%m-%d")
         .to_string();
     let body =
         format!(r#"{{"identifiers": ["TICKER:AAPL"], "from": "2026-10-01", "to": "{future}"}}"#);
     let (status, text) = post_load_range(&body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-        text.contains("more than one day in the future"),
-        "body: {text}"
-    );
+    assert!(text.contains("later than today"), "body: {text}");
 }
 
 /// A zero or oversized window is rejected.

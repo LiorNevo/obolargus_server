@@ -60,6 +60,11 @@ const REASSIGN_STATEMENTS: &[(&str, &str)] = &[
          WHERE owner_id IS NULL OR owner_id = 'dev-user'",
     ),
     (
+        "load_range_groups",
+        "UPDATE load_range_groups SET owner_id = $1
+         WHERE owner_id = 'dev-user'",
+    ),
+    (
         "automation_runs",
         "UPDATE automation_runs SET owner_id = $1
          WHERE owner_id IS NULL OR owner_id = 'dev-user'",

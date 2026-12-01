@@ -50,7 +50,7 @@ async fn bootstrap_seeds_the_primary_actor_and_loads_the_cache() {
         google_client_id: "test-client.apps.googleusercontent.com".to_string(),
         google_allowed_emails: format!("{primary_email},{other_email}"),
         primary_owner_email: primary_email.clone(),
-        jwt_secret: "test-secret".to_string(),
+        jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
         ..AppConfig::default()
     };
     let auth = AuthState::from_config(&config, Some(pool.clone())).expect("auth state");
@@ -82,6 +82,63 @@ async fn bootstrap_seeds_the_primary_actor_and_loads_the_cache() {
 }
 
 #[tokio::test]
+async fn bootstrap_reassigns_legacy_range_groups() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let suffix = uuid::Uuid::new_v4();
+    let primary_email = format!("range-primary-{suffix}@example.com");
+    let config = AppConfig {
+        auth_enabled: true,
+        google_client_id: "test-client.apps.googleusercontent.com".to_string(),
+        google_allowed_emails: primary_email.clone(),
+        primary_owner_email: primary_email.clone(),
+        jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
+        ..AppConfig::default()
+    };
+    let auth = AuthState::from_config(&config, Some(pool.clone())).expect("auth state");
+    bootstrap::run(&pool, &auth)
+        .await
+        .expect("initial bootstrap");
+    let _primary = auth.primary_actor().expect("primary actor");
+
+    let group_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO load_range_groups
+             (owner_id, client_group_id, from_date, to_date, concurrency, status, dates_requested)
+         VALUES ('dev-user', $1, DATE '2026-01-01', DATE '2026-01-02', 1, 'complete', 2)
+         RETURNING id",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .fetch_one(&pool)
+    .await
+    .expect("legacy group");
+
+    bootstrap::run(&pool, &auth)
+        .await
+        .expect("second bootstrap");
+    let owner: String = sqlx::query_scalar("SELECT owner_id FROM load_range_groups WHERE id = $1")
+        .bind(group_id)
+        .fetch_one(&pool)
+        .await
+        .expect("group owner");
+    // Parallel bootstrap tests may reassign the shared dev-user rows to another
+    // seeded primary; the invariant under test is that this row is no longer
+    // owned by the legacy placeholder.
+    assert_ne!(owner, "dev-user");
+
+    sqlx::query("DELETE FROM load_range_groups WHERE id = $1")
+        .bind(group_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup group");
+    sqlx::query("DELETE FROM actors WHERE lower(email) = lower($1)")
+        .bind(&primary_email)
+        .execute(&pool)
+        .await
+        .expect("cleanup actor");
+}
+
+#[tokio::test]
 async fn bootstrap_renames_colliding_legacy_flows_instead_of_failing() {
     use obolargus_core::automation::runtime::persistence;
     use serde_json::json;
@@ -96,7 +153,7 @@ async fn bootstrap_renames_colliding_legacy_flows_instead_of_failing() {
         google_client_id: "test-client.apps.googleusercontent.com".to_string(),
         google_allowed_emails: primary_email.clone(),
         primary_owner_email: primary_email.clone(),
-        jwt_secret: "test-secret".to_string(),
+        jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
         ..AppConfig::default()
     };
     let auth = AuthState::from_config(&config, Some(pool.clone())).expect("auth state");

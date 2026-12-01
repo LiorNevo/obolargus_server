@@ -85,8 +85,12 @@ impl AuthSettings {
         if google_client_id.is_empty() {
             return Err(AuthConfigError::MissingGoogleClientId);
         }
-        if config.jwt_secret.trim().is_empty() {
+        let jwt_secret = config.jwt_secret.trim();
+        if jwt_secret.is_empty() {
             return Err(AuthConfigError::MissingJwtSecret);
+        }
+        if jwt_secret.len() < 32 {
+            return Err(AuthConfigError::WeakJwtSecret);
         }
 
         let mut emails = parse_allowlist(&config.google_allowed_emails)?;
@@ -106,7 +110,7 @@ impl AuthSettings {
             google_client_id,
             allowed_emails: emails,
             primary_owner_email,
-            jwt_secret: config.jwt_secret.clone(),
+            jwt_secret: jwt_secret.to_string(),
             access_ttl_minutes: config.jwt_access_ttl_minutes,
             refresh_ttl_days: config.jwt_refresh_ttl_days,
         })
@@ -132,6 +136,8 @@ pub enum AuthConfigError {
     InvalidAllowlist(String),
     /// `AUTH_ENABLED=true` but `JWT_SECRET` is empty.
     MissingJwtSecret,
+    /// `AUTH_ENABLED=true` but `JWT_SECRET` is shorter than 32 bytes.
+    WeakJwtSecret,
 }
 
 impl fmt::Display for AuthConfigError {
@@ -153,6 +159,12 @@ impl fmt::Display for AuthConfigError {
             }
             Self::MissingJwtSecret => {
                 write!(f, "AUTH_ENABLED is true but JWT_SECRET is not set")
+            }
+            Self::WeakJwtSecret => {
+                write!(
+                    f,
+                    "AUTH_ENABLED is true but JWT_SECRET must be at least 32 bytes"
+                )
             }
         }
     }
@@ -526,7 +538,7 @@ mod tests {
             google_client_id: "client.apps.googleusercontent.com".to_string(),
             google_allowed_emails: emails.to_string(),
             primary_owner_email: String::new(),
-            jwt_secret: "test-secret".to_string(),
+            jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
             ..AppConfig::default()
         }
     }
@@ -672,7 +684,7 @@ mod tests {
                     .map(str::to_string)
                     .collect(),
                 primary_owner_email: "alice@example.com".to_string(),
-                jwt_secret: "test-secret".to_string(),
+                jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
                 access_ttl_minutes: 15,
                 refresh_ttl_days: 7,
             },

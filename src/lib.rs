@@ -443,6 +443,13 @@ pub async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error + 
             automation::scheduler::run(automation_state, automation_shutdown).await;
         });
     }
+    if config.morpheus_enabled {
+        let morpheus_state = state.clone();
+        let morpheus_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            morpheus::scheduler::expiry_loop(morpheus_state, morpheus_shutdown).await;
+        });
+    }
 
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

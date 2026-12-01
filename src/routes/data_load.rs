@@ -288,6 +288,7 @@ pub struct SourceToggleBody {
     responses(
         (status = 200, description = "The resulting source state", body = SourceStateChangeResult),
         (status = 400, description = "Invalid body", body = ApiErrorBody),
+        (status = 403, description = "Primary owner required", body = ApiErrorBody),
         (status = 404, description = "Unknown source", body = ApiErrorBody),
         (status = 409, description = "Source configuration cannot be enabled", body = ApiErrorBody),
         (status = 500, description = "Storage failure", body = ApiErrorBody),
@@ -296,16 +297,24 @@ pub struct SourceToggleBody {
 )]
 pub async fn toggle_source(
     State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
     Path(source_id): Path<String>,
     Json(body): Json<SourceToggleBody>,
 ) -> ApiResult<SourceStateChangeResult> {
+    if !state.auth.is_primary_owner(&auth) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "primary_owner_required",
+            "Only the primary owner may change data sources.",
+        ));
+    }
     let pool = require_pool(&state)?;
     let result = set_source_enabled(
         pool,
         &state.market_data,
         &source_id,
         body.enabled,
-        None,
+        Some(&auth.actor_id),
         body.reason.as_deref(),
     )
     .await

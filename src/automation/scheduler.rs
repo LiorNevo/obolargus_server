@@ -23,12 +23,10 @@ pub fn cancel_previous_on_overlap(overlap_policy: &str, active_runs: usize) -> b
     overlap_policy == "cancel_previous" && active_runs > 0
 }
 
-/// Returns true when `occurrence` is old enough to count as missed.
-///
-/// A one-second grace absorbs scheduler tick jitter while still treating a
-/// genuinely overdue occurrence as missed.
-pub fn is_missed(occurrence: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    occurrence < now - Duration::seconds(1)
+/// Returns true when `occurrence` is older than the scheduler's normal tick
+/// lateness and therefore counts as missed.
+pub fn is_missed(occurrence: DateTime<Utc>, now: DateTime<Utc>, grace: Duration) -> bool {
+    occurrence < now - grace
 }
 
 /// Runs the scheduler until the shutdown signal flips.
@@ -83,7 +81,14 @@ async fn fire(state: &AppState, trigger: &TriggerRecord) -> Result<(), Automatio
 
     // Missed-occurrence policy: `skip` advances without firing; `run_once`
     // fires a single catch-up run and re-anchors at the recovery time.
-    if is_missed(next_at, now) && trigger.missed_policy == "skip" {
+    // A tick may be up to one scheduler interval late without the occurrence
+    // being considered missed. Anything older is genuinely overdue.
+    let grace = Duration::seconds(
+        i64::try_from(state.config.automation_scheduler_interval_seconds.max(1))
+            .unwrap_or(i64::MAX)
+            .saturating_add(1),
+    );
+    if is_missed(next_at, now, grace) && trigger.missed_policy == "skip" {
         let next = next_occurrence(
             kind,
             interval,

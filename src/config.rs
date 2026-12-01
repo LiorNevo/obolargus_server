@@ -642,8 +642,12 @@ impl AppConfig {
     /// Validates cross-field configuration rules.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.auth_enabled {
-            if self.jwt_secret.trim().is_empty() {
+            let jwt_secret = self.jwt_secret.trim();
+            if jwt_secret.is_empty() {
                 return Err(ConfigError::MissingJwtSecret);
+            }
+            if jwt_secret.len() < 32 {
+                return Err(ConfigError::WeakJwtSecret);
             }
             if self.google_client_id.trim().is_empty() {
                 return Err(ConfigError::Load(
@@ -1120,6 +1124,8 @@ pub enum ConfigError {
     Load(String),
     /// Auth is enabled but no `JWT_SECRET` was provided.
     MissingJwtSecret,
+    /// Auth is enabled but `JWT_SECRET` is shorter than 32 bytes.
+    WeakJwtSecret,
 }
 
 impl fmt::Display for ConfigError {
@@ -1129,6 +1135,10 @@ impl fmt::Display for ConfigError {
             Self::MissingJwtSecret => {
                 write!(f, "AUTH_ENABLED is true but JWT_SECRET is not set")
             }
+            Self::WeakJwtSecret => write!(
+                f,
+                "AUTH_ENABLED is true but JWT_SECRET must be at least 32 bytes"
+            ),
         }
     }
 }
@@ -1232,11 +1242,17 @@ mod tests {
 
         let mut with_secret = config.clone();
         with_secret.auth_enabled = true;
-        with_secret.jwt_secret = "s3cret".to_string();
+        with_secret.jwt_secret = "test-secret-that-is-at-least-32-bytes".to_string();
         with_secret.google_client_id = "client.apps.googleusercontent.com".to_string();
         with_secret.google_allowed_emails = "a@example.com, b@example.com".to_string();
         with_secret.primary_owner_email = "a@example.com".to_string();
         assert_eq!(with_secret.validate(), Ok(()));
+
+        with_secret.jwt_secret = "short".to_string();
+        assert_eq!(
+            with_secret.validate(),
+            Err(super::ConfigError::WeakJwtSecret)
+        );
     }
 
     #[test]
@@ -1293,7 +1309,7 @@ mod tests {
     fn auth_allowlist_accepts_empty_and_unbounded_lists() {
         let mut config = AppConfig {
             auth_enabled: true,
-            jwt_secret: "secret".to_string(),
+            jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
             google_client_id: "client.apps.googleusercontent.com".to_string(),
             google_allowed_emails: String::new(),
             primary_owner_email: "primary@example.com".to_string(),

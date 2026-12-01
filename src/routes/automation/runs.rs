@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 use obolargus_core::automation::error::AutomationError;
@@ -264,6 +265,15 @@ async fn run_detail(pool: &sqlx::PgPool, run: RunRecord) -> Result<RunDetailView
     })
 }
 
+/// Serializes the count-and-insert section of run creation.
+///
+/// shortcut: this is process-local; replace with a database advisory lock if
+/// the server is ever run as more than one process.
+fn create_run_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Creates a run against a published version for `owner_id`.
 pub async fn create_run(
     state: &AppState,
@@ -275,6 +285,7 @@ pub async fn create_run(
     idempotency_key: Option<&str>,
 ) -> Result<RunRecord, super::ApiError> {
     let pool = require_pool(state)?;
+    let _guard = create_run_lock().lock().await;
     let (flow, _) = persistence::get_owned_flow(pool, owner_id, flow_id)
         .await
         .map_err(map_error)?;
@@ -307,12 +318,104 @@ pub async fn create_run(
             "version.not_published",
         ));
     }
+    let document: FlowDocument = serde_json::from_value(version.flow_json).map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            error.to_string(),
+        )
+    })?;
+    if let Some(inject_node_id) = body.inject_node_id.as_deref() {
+        match document.nodes.iter().find(|node| node.id == inject_node_id) {
+            None => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "validation_error",
+                    "run.inject_node_not_found",
+                ));
+            }
+            Some(node) if node.node_type != "inject" => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "validation_error",
+                    "run.inject_node_invalid",
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let mut inputs = if body.inputs.is_null() {
+        json!({})
+    } else {
+        body.inputs.clone()
+    };
+    if !inputs.is_object() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "validation_error",
+            "run.inputs_invalid",
+        ));
+    }
+    let mut secret_inputs = body
+        .secret_inputs
+        .clone()
+        .filter(|value| !value.is_null())
+        .unwrap_or_else(|| json!({}));
+    if !secret_inputs.is_object() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "validation_error",
+            "run.secret_inputs_invalid",
+        ));
+    }
+    if let (Some(target), Some(source)) = (secret_inputs.as_object_mut(), inputs.as_object_mut()) {
+        for input in document.inputs.iter().filter(|input| input.secret) {
+            if let Some(value) = source.remove(&input.name) {
+                target.entry(input.name.clone()).or_insert(value);
+            }
+        }
+    }
+    let inputs_size = serde_json::to_vec(&inputs)
+        .map(|bytes| bytes.len())
+        .unwrap_or(0)
+        .saturating_add(
+            serde_json::to_vec(&secret_inputs)
+                .map(|bytes| bytes.len())
+                .unwrap_or(0),
+        );
+    if inputs_size > state.config.automation_max_input_bytes {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "run.input_too_large",
+        ));
+    }
+    for input in &document.inputs {
+        if !input.required {
+            continue;
+        }
+        let present = if input.secret {
+            secret_inputs.get(&input.name).is_some()
+        } else {
+            inputs.get(&input.name).is_some()
+        };
+        if !present {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+                format!("run.input_missing: {}", input.name),
+            ));
+        }
+    }
     if let Some(key) = idempotency_key
         && let Some(existing) = persistence::find_run_by_idempotency(pool, flow_id, trigger_id, key)
             .await
             .map_err(map_error)?
     {
-        if existing.inputs == body.inputs {
+        let existing_secrets = persistence::get_run_secret_inputs(pool, existing.id)
+            .await
+            .map_err(map_error)?;
+        if existing.inputs == inputs && existing_secrets == secret_inputs {
             return Ok(existing);
         }
         return Err(api_error(
@@ -356,64 +459,7 @@ pub async fn create_run(
             ));
         }
     }
-    let document: FlowDocument = serde_json::from_value(version.flow_json).map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            error.to_string(),
-        )
-    })?;
-    if let Some(inject_node_id) = body.inject_node_id.as_deref() {
-        match document.nodes.iter().find(|node| node.id == inject_node_id) {
-            None => {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "validation_error",
-                    "run.inject_node_not_found",
-                ));
-            }
-            Some(node) if node.node_type != "inject" => {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "validation_error",
-                    "run.inject_node_invalid",
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    let mut inputs = if body.inputs.is_null() {
-        json!({})
-    } else {
-        body.inputs.clone()
-    };
-    if let Some(secret_inputs) = body.secret_inputs.clone()
-        && let (Some(target), Some(source)) = (inputs.as_object_mut(), secret_inputs.as_object())
-    {
-        for (key, value) in source {
-            target.insert(key.clone(), value.clone());
-        }
-    }
-    let inputs_size = serde_json::to_vec(&inputs)
-        .map(|bytes| bytes.len())
-        .unwrap_or(0);
-    if inputs_size > state.config.automation_max_input_bytes {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            "run.input_too_large",
-        ));
-    }
-    for input in &document.inputs {
-        if input.required && inputs.get(&input.name).is_none() && !input.secret {
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                "validation_error",
-                format!("run.input_missing: {}", input.name),
-            ));
-        }
-    }
-    let run = persistence::insert_run_for_owner(
+    let run = persistence::insert_run_for_owner_with_secrets(
         pool,
         owner_id,
         flow_id,
@@ -423,6 +469,7 @@ pub async fn create_run(
         body.inject_node_id.as_deref(),
         Some(owner_id),
         &inputs,
+        &secret_inputs,
         idempotency_key,
         None,
     )
@@ -712,14 +759,8 @@ pub async fn retry_run(
             "run.not_terminal",
         ));
     }
-    let mut inputs = original.inputs.clone();
-    if let Some(secret_inputs) = body.secret_inputs.clone()
-        && let (Some(target), Some(source)) = (inputs.as_object_mut(), secret_inputs.as_object())
-    {
-        for (key, value) in source {
-            target.insert(key.clone(), value.clone());
-        }
-    }
+    let inputs = original.inputs.clone();
+    let secret_inputs = body.secret_inputs.clone().filter(|value| !value.is_null());
     let retry_version_number = persistence::get_version_by_id(pool, original.flow_version_id)
         .await
         .map_err(map_error)?
@@ -728,7 +769,7 @@ pub async fn retry_run(
         inputs,
         version_number: retry_version_number,
         inject_node_id: original.trigger_node_id.clone(),
-        secret_inputs: None,
+        secret_inputs,
     };
     let run = create_run(
         &state,

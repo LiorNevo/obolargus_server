@@ -119,7 +119,7 @@ mod tests {
             google_client_id: "client".to_string(),
             allowed_emails: ["alice@example.com".to_string()].into_iter().collect(),
             primary_owner_email: "alice@example.com".to_string(),
-            jwt_secret: "secret".to_string(),
+            jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
             access_ttl_minutes: 15,
             refresh_ttl_days: 7,
         };

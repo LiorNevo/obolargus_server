@@ -371,7 +371,7 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 ("get", "/api/data-load/domains") => ["200"].into_iter().collect(),
                 ("get", "/api/data-load/sources") => ["200", "400"].into_iter().collect(),
                 ("patch", "/api/data-load/sources/{source_id}") => {
-                    ["200", "400", "404", "409", "500", "503"]
+                    ["200", "400", "403", "404", "409", "500", "503"]
                         .into_iter()
                         .collect()
                 }

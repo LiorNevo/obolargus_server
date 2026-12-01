@@ -96,7 +96,7 @@ pub fn settings() -> AuthSettings {
         google_client_id: "test-client.apps.googleusercontent.com".to_string(),
         allowed_emails: [ALICE.to_string(), BOB.to_string()].into_iter().collect(),
         primary_owner_email: ALICE.to_string(),
-        jwt_secret: "test-jwt-secret".to_string(),
+        jwt_secret: "test-jwt-secret-that-is-at-least-32-bytes".to_string(),
         access_ttl_minutes: 15,
         refresh_ttl_days: 7,
     }

@@ -53,6 +53,44 @@ impl RateLimiter {
         Some(self.window.saturating_sub(elapsed))
     }
 
+    /// Atomically checks and consumes one event for `key`.
+    ///
+    /// Returns `Some(retry_after)` when the window is full. This is the
+    /// check-and-record form for request paths; [`check`] plus [`record`] is
+    /// only for flows that must decide whether to count a failure after the
+    /// work has run.
+    pub fn check_and_record(&self, key: &str) -> Option<Duration> {
+        let mut windows = self.windows.lock().ok()?;
+        let now = Instant::now();
+        match windows.get_mut(key) {
+            Some(window) if now.duration_since(window.started_at) < self.window => {
+                if window.count >= self.limit {
+                    return Some(
+                        self.window
+                            .saturating_sub(now.duration_since(window.started_at)),
+                    );
+                }
+                window.count = window.count.saturating_add(1);
+                None
+            }
+            Some(window) => {
+                window.count = 1;
+                window.started_at = now;
+                None
+            }
+            None => {
+                windows.insert(
+                    key.to_string(),
+                    Window {
+                        count: 1,
+                        started_at: now,
+                    },
+                );
+                None
+            }
+        }
+    }
+
     /// Records one event for `key`.
     pub fn record(&self, key: &str) {
         let Ok(mut windows) = self.windows.lock() else {
@@ -105,6 +143,15 @@ mod tests {
         }
         assert!(limiter.check("client").is_some());
         assert!(limiter.check("other-client").is_none());
+    }
+
+    #[tokio::test]
+    async fn check_and_record_is_atomic_and_blocks_at_the_limit() {
+        let limiter = RateLimiter::new(2, Duration::from_secs(60));
+        assert!(limiter.check_and_record("client").is_none());
+        assert!(limiter.check_and_record("client").is_none());
+        assert!(limiter.check_and_record("client").is_some());
+        assert!(limiter.check_and_record("other-client").is_none());
     }
 
     #[test]

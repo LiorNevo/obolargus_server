@@ -660,6 +660,7 @@ async fn http_data_load_read_and_control_surface() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"changed\":true"));
     assert!(body.contains("\"enabled\":false"));
+    assert!(body.contains("\"actor\":\"dev-user\""));
 
     let (status, body) = call(
         state_with_pool(pool.clone(), "e2e_read"),

@@ -110,6 +110,9 @@ pub async fn decide(
         resume_if_ready(&state, approval.turn_id).await?;
         return Err(MorpheusError::Approval("The approval request expired.".to_string()).into());
     }
+    // A bulk decision must not revive another pending approval that has
+    // already passed its deadline.
+    persistence::expire_overdue_approvals_for_turn(&pool, approval.turn_id).await?;
 
     let (status, mode) = match decision {
         ApprovalDecision::Deny => ("denied", "individual"),

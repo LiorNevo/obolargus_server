@@ -9,10 +9,11 @@ use data_load_common::{identifier, range_body, send, state_with};
 
 #[tokio::test]
 async fn ten_starts_per_minute_then_429_with_retry_after() {
+    let state = state_with(None, None);
     // Rejected requests never consume a start token.
     for _ in 0..5 {
         let response = send(
-            state_with(None, None),
+            state.clone(),
             "POST",
             "/api/market-data/load-range/async",
             Some(range_body(
@@ -31,7 +32,7 @@ async fn ten_starts_per_minute_then_429_with_retry_after() {
     // only because this test state has no database pool.
     for _ in 0..10 {
         let response = send(
-            state_with(None, None),
+            state.clone(),
             "POST",
             "/api/market-data/load-range/async",
             Some(range_body(
@@ -47,7 +48,7 @@ async fn ten_starts_per_minute_then_429_with_retry_after() {
     }
 
     let limited = send(
-        state_with(None, None),
+        state.clone(),
         "POST",
         "/api/market-data/load-range/async",
         Some(range_body(
@@ -66,7 +67,7 @@ async fn ten_starts_per_minute_then_429_with_retry_after() {
 
     // Invalid input still reports its own validation error, not 429.
     let invalid = send(
-        state_with(None, None),
+        state,
         "POST",
         "/api/market-data/load-range/async",
         Some(range_body(

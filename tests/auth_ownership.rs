@@ -444,6 +444,18 @@ async fn a_cannot_reach_b_rows_and_lists_are_owner_scoped() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // Shared reference-data changes belong to the primary owner.
+    let (status, body) = send(
+        state,
+        &b_token,
+        Method::PATCH,
+        "/api/data-load/sources/yahoo_finance",
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "primary_owner_required");
+
     // Owner ids are stable UUID strings, not client-supplied values.
     assert!(Uuid::parse_str(&a_owner).is_ok());
     assert!(Uuid::parse_str(&b_owner).is_ok());

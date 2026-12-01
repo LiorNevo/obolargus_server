@@ -55,9 +55,11 @@ fn overlap_and_missed_policies_are_classified() {
     assert!(!cancel_previous_on_overlap("skip", 1));
 
     let now = Utc.with_ymd_and_hms(2026, 11, 8, 10, 0, 0).unwrap();
-    assert!(is_missed(now - chrono::Duration::minutes(5), now));
-    assert!(!is_missed(now, now));
-    assert!(!is_missed(now + chrono::Duration::seconds(30), now));
+    let grace = chrono::Duration::seconds(31);
+    assert!(is_missed(now - chrono::Duration::minutes(5), now, grace));
+    assert!(!is_missed(now - chrono::Duration::seconds(7), now, grace));
+    assert!(!is_missed(now, now, grace));
+    assert!(!is_missed(now + chrono::Duration::seconds(30), now, grace));
 }
 
 fn sample_flow() -> Value {

@@ -13,7 +13,7 @@ fn enabled_config() -> AppConfig {
         google_client_id: "test-client.apps.googleusercontent.com".to_string(),
         google_allowed_emails: "alice@example.com,bob@example.com".to_string(),
         primary_owner_email: "alice@example.com".to_string(),
-        jwt_secret: "test-secret".to_string(),
+        jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
         ..AppConfig::default()
     }
 }
@@ -61,6 +61,15 @@ fn missing_jwt_secret_refuses_to_start() {
         ..enabled_config()
     };
     assert!(startup_error(config).contains("JWT_SECRET"));
+}
+
+#[test]
+fn short_jwt_secret_refuses_to_start() {
+    let config = AppConfig {
+        jwt_secret: "short".to_string(),
+        ..enabled_config()
+    };
+    assert!(startup_error(config).contains("at least 32"));
 }
 
 #[test]

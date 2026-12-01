@@ -234,7 +234,30 @@ async fn create_run_validates_inject_nodes_inputs_and_secret_merge() {
     let run_id = accepted["run_id"].as_str().expect("run id");
     let run = wait_for_terminal(&state, run_id).await;
     assert_eq!(run["inputs"]["symbol"], "AAPL");
-    assert_eq!(run["inputs"]["token"], "[redacted]");
+    assert!(
+        run["inputs"].get("token").is_none(),
+        "secret inputs must not be projected into ordinary run inputs: {run}"
+    );
+
+    let (status, body) = start_run(
+        &state,
+        &flow_id,
+        json!({ "inputs": { "symbol": "AAPL" }, "secret_inputs": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["message"], "run.secret_inputs_invalid");
+
+    // A secret placed in `inputs` is moved out before validation and storage.
+    let (status, accepted) = start_run(
+        &state,
+        &flow_id,
+        json!({ "inputs": { "symbol": "AAPL", "token": "from-inputs" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let run = wait_for_terminal(&state, accepted["run_id"].as_str().expect("run id")).await;
+    assert!(run["inputs"].get("token").is_none(), "{run}");
 
     let small = AppState::new(
         AppConfig {

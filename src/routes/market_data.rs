@@ -15,9 +15,7 @@
 // would only move an error-path allocation into every handler signature.
 #![allow(clippy::result_large_err)]
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::collections::BTreeSet;
 
 use axum::Json;
 use axum::extract::{Extension, Query, State};
@@ -157,48 +155,6 @@ impl IntoResponse for LoadApiError {
 }
 
 type LoadApiResult<T> = Result<Json<T>, LoadApiError>;
-
-/// One fixed-window load-start bucket.
-struct StartWindow {
-    started: Instant,
-    count: u32,
-}
-
-/// Process-local fixed-window load-start limiter keyed by owner.
-///
-/// Implements FR-012 of `specs/034-production-hardening/spec.md`.
-fn start_limiter() -> &'static Mutex<HashMap<String, StartWindow>> {
-    static LIMITER: OnceLock<Mutex<HashMap<String, StartWindow>>> = OnceLock::new();
-    LIMITER.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Consumes one start token, or returns the `Retry-After` seconds.
-fn check_start_limit(owner_id: &str, limit: u32) -> Result<(), u64> {
-    if limit == 0 {
-        return Ok(());
-    }
-    let mut buckets = start_limiter()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let now = Instant::now();
-    buckets.retain(|_, window| now.duration_since(window.started).as_secs() < 60);
-    let window = buckets.entry(owner_id.to_string()).or_insert(StartWindow {
-        started: now,
-        count: 0,
-    });
-    let elapsed = now.duration_since(window.started).as_secs();
-    if elapsed >= 60 {
-        *window = StartWindow {
-            started: now,
-            count: 0,
-        };
-    }
-    if window.count >= limit {
-        return Err(60u64.saturating_sub(elapsed).max(1));
-    }
-    window.count += 1;
-    Ok(())
-}
 
 /// `GET /api/market-data/sources` — return every configured source.
 #[utoipa::path(
@@ -670,11 +626,10 @@ fn validate_range_load(
         ));
     }
     let today = chrono::Utc::now().date_naive();
-    let latest = today + chrono::Duration::days(1);
-    if to > latest {
+    if to > today {
         return Err(LoadApiError::validation(
             "to",
-            format!("end date {to} is more than one day in the future (latest {latest})"),
+            format!("end date {to} is later than today ({today})"),
         ));
     }
     if body.concurrency == 0 || body.concurrency > config.data_load_max_concurrency {
@@ -915,8 +870,11 @@ pub async fn load_range(
     Json(body): Json<LoadRangeBody>,
 ) -> LoadApiResult<IdentifierRangeLoadReport> {
     let prepared = validate_range_load(body, &state.config, &auth.owner_id)?;
-    check_start_limit(&auth.owner_id, state.config.data_load_starts_per_minute)
-        .map_err(LoadApiError::rate_limited)?;
+    if let Some(delay) = state.auth.load_limiter.check_and_record(&auth.owner_id) {
+        return Err(LoadApiError::rate_limited(
+            crate::auth::rate_limit::retry_after_seconds(delay),
+        ));
+    }
     let pool = state.pool.as_ref().ok_or_else(|| {
         LoadApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -994,8 +952,11 @@ pub async fn start_load_range(
     Json(body): Json<LoadRangeBody>,
 ) -> Result<(StatusCode, Json<RangeLoadAccepted>), LoadApiError> {
     let prepared = validate_range_load(body, &state.config, &auth.owner_id)?;
-    check_start_limit(&auth.owner_id, state.config.data_load_starts_per_minute)
-        .map_err(LoadApiError::rate_limited)?;
+    if let Some(delay) = state.auth.load_limiter.check_and_record(&auth.owner_id) {
+        return Err(LoadApiError::rate_limited(
+            crate::auth::rate_limit::retry_after_seconds(delay),
+        ));
+    }
     let pool = state.pool.as_ref().ok_or_else(|| {
         LoadApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,

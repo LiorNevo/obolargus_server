@@ -128,6 +128,15 @@ pub async fn execute_run(state: AppState, run_id: Uuid) -> Result<(), Automation
         max_output_bytes: state.config.automation_max_output_bytes,
         max_context_bytes: state.config.automation_max_context_bytes,
     };
+    let secret_inputs = persistence::get_run_secret_inputs(&pool, run_id).await?;
+    let mut runtime_inputs = run.inputs.clone();
+    if let (Some(target), Some(source)) =
+        (runtime_inputs.as_object_mut(), secret_inputs.as_object())
+    {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
     let metadata = RunMetadata {
         id: run.id,
         flow_id: run.flow_id,
@@ -136,7 +145,7 @@ pub async fn execute_run(state: AppState, run_id: Uuid) -> Result<(), Automation
         trigger_node_id: run.trigger_node_id.clone(),
         started_at: Utc::now(),
         actor_id: run.actor_id.clone(),
-        inputs: run.inputs.clone(),
+        inputs: runtime_inputs,
     };
     let config = RunExecutionConfig {
         max_messages: state.config.automation_max_messages_per_run,

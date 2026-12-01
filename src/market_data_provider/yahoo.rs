@@ -44,6 +44,59 @@ pub struct YahooFinanceProvider {
     /// Whether a credential was present at construction time. The value
     /// itself is never stored on the struct (FR-040).
     api_key_present: bool,
+    /// Exact per-minute request pacing for this source.
+    pacer: Option<RequestPacer>,
+}
+
+/// Enforces the configured requests-per-minute budget exactly.
+///
+/// The upstream crate only exposes a per-second limiter, so this small gate
+/// owns the minute window and serializes attempts (the connector itself is
+/// already behind a mutex).
+struct RequestPacer {
+    per_minute: usize,
+    window: Duration,
+    recent: tokio::sync::Mutex<std::collections::VecDeque<tokio::time::Instant>>,
+}
+
+impl RequestPacer {
+    fn new(per_minute: u32) -> Self {
+        Self::with_window(per_minute, Duration::from_secs(60))
+    }
+
+    fn with_window(per_minute: u32, window: Duration) -> Self {
+        Self {
+            per_minute: per_minute as usize,
+            window,
+            recent: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    async fn wait(&self) {
+        if self.per_minute == 0 {
+            return;
+        }
+        let mut recent = self.recent.lock().await;
+        let mut now = tokio::time::Instant::now();
+        while recent
+            .front()
+            .is_some_and(|instant| now.duration_since(*instant) >= self.window)
+        {
+            recent.pop_front();
+        }
+        if recent.len() >= self.per_minute {
+            let oldest = *recent.front().expect("a full window has a front");
+            tokio::time::sleep(self.window.saturating_sub(now.duration_since(oldest))).await;
+            now = tokio::time::Instant::now();
+            while recent
+                .front()
+                .is_some_and(|instant| now.duration_since(*instant) >= self.window)
+            {
+                recent.pop_front();
+            }
+        }
+        recent.push_back(tokio::time::Instant::now());
+    }
 }
 
 impl YahooFinanceProvider {
@@ -67,15 +120,6 @@ impl YahooFinanceProvider {
         if let Some(t) = config.timeout_seconds {
             builder = builder.timeout(Duration::from_secs(t));
         }
-        // The `governor` feature gates the crate's rate limiter. The
-        // configured budget is per-minute; the crate's limiter is
-        // per-second, so convert (1 req/min ⇒ 1 req/s, rounded up).
-        if let Some(per_minute) = config.rate_limit_per_minute
-            && per_minute > 0
-        {
-            let per_second = std::num::NonZeroU32::new(per_minute.max(1));
-            builder = builder.rate_limit(per_second);
-        }
         let connector = builder.build().map_err(|e| {
             MarketDataProviderError::Infrastructure(format!(
                 "yahoo_finance_api builder failed: {e}"
@@ -90,6 +134,10 @@ impl YahooFinanceProvider {
             connector: tokio::sync::Mutex::new(connector),
             retry_config: config.retry.clone(),
             api_key_present,
+            pacer: config
+                .rate_limit_per_minute
+                .filter(|per_minute| *per_minute > 0)
+                .map(RequestPacer::new),
         })
     }
 
@@ -118,6 +166,9 @@ impl YahooFinanceProvider {
     {
         let mut attempt = 0u8;
         loop {
+            if let Some(pacer) = &self.pacer {
+                pacer.wait().await;
+            }
             let outcome = op().await;
             match outcome {
                 Ok(v) => return Ok(v),
@@ -900,6 +951,19 @@ mod tests {
         assert!(
             std::mem::size_of::<Option<String>>() > 0,
             "the currency field is an Option"
+        );
+    }
+
+    #[tokio::test]
+    async fn per_minute_budget_waits_for_the_window() {
+        let pacer = RequestPacer::with_window(2, Duration::from_millis(50));
+        pacer.wait().await;
+        pacer.wait().await;
+        let started = std::time::Instant::now();
+        pacer.wait().await;
+        assert!(
+            started.elapsed() >= Duration::from_millis(40),
+            "the third request must wait for the first window"
         );
     }
 }
