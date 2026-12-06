@@ -218,6 +218,7 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::imports::update_source_location))
         .routes(routes!(routes::imports::scan))
         .routes(routes!(routes::bx_wealth::status::status))
+        .routes(routes!(routes::bx_wealth::status::update_corpus_location))
         .routes(routes!(routes::bx_wealth::datasets::list_datasets))
         .routes(routes!(routes::bx_wealth::datasets::get_dataset))
         .routes(routes!(routes::bx_wealth::datasets::list_documents))

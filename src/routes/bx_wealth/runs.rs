@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::bx_wealth::owner::require_primary_owner;
+use crate::routes::bx_wealth::status::corpus_root;
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
 /// Request to start an organization run.
@@ -73,7 +74,7 @@ pub async fn organize_corpus(
             "mode must be dry_run or apply",
         ));
     }
-    let root = PathBuf::from(&state.config.bx_wealth_corpus_dir);
+    let root = PathBuf::from(corpus_root(&state));
     let inputs = serde_json::json!({ "mode": mode });
     let run_id = staging::create_import_run(
         pool,
@@ -146,6 +147,9 @@ pub async fn organize_corpus(
 pub struct ImportRequest {
     /// Optional corpus root override.
     pub corpus_root: Option<String>,
+    /// Resume a failed run instead of creating a new one.
+    #[serde(default)]
+    pub resume_run_id: Option<Uuid>,
 }
 
 /// `POST /api/bx-wealth/imports`
@@ -171,17 +175,32 @@ pub async fn start_import(
     let root = request
         .corpus_root
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(&state.config.bx_wealth_corpus_dir));
-    let run_id = staging::create_import_run(
-        pool,
-        &auth.owner_id,
-        "extract",
-        "inventory",
-        &root.display().to_string(),
-        &serde_json::json!({ "mode": "extract" }),
-    )
-    .await
-    .map_err(map_bx_error)?;
+        .unwrap_or_else(|| PathBuf::from(corpus_root(&state)));
+    let run_id = match request.resume_run_id {
+        Some(run_id) => {
+            let run = staging::get_import_run(pool, run_id)
+                .await
+                .map_err(map_bx_error)?;
+            if run.owner_id != auth.owner_id {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "run not found",
+                ));
+            }
+            run_id
+        }
+        None => staging::create_import_run(
+            pool,
+            &auth.owner_id,
+            "extract",
+            "inventory",
+            &root.display().to_string(),
+            &serde_json::json!({ "mode": "extract" }),
+        )
+        .await
+        .map_err(map_bx_error)?,
+    };
     let pool = pool.clone();
     let owner = auth.owner_id.clone();
     let root = root.clone();

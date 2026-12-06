@@ -822,6 +822,16 @@ async fn organize_import_review_and_status_routes() {
 
     let response = common::auth::send(
         &state,
+        axum::http::Method::PATCH,
+        "/api/bx-wealth/corpus-location",
+        Some(serde_json::json!({ "path": corpus })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+
+    let response = common::auth::send(
+        &state,
         axum::http::Method::GET,
         "/api/bx-wealth/status",
         None,
@@ -831,6 +841,7 @@ async fn organize_import_review_and_status_routes() {
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
     assert!(body["corpus_present"].as_bool().unwrap());
+    assert_eq!(body["corpus_root"], corpus.to_string_lossy().as_ref());
     assert!(body["counts"]["documents"].as_i64().unwrap() >= 0);
 
     let response = common::auth::send(
@@ -973,6 +984,25 @@ async fn organize_import_review_and_status_routes() {
     let finished = wait_for_run(&state, &token, &failed_run).await;
     assert_eq!(finished["status"], "failed");
 
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/imports",
+        Some(serde_json::json!({ "resume_run_id": Uuid::new_v4() })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::PATCH,
+        "/api/bx-wealth/corpus-location",
+        Some(serde_json::json!({ "path": null })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
     state.config.bx_wealth_corpus_dir = "/does/not/exist".to_string();
     let response = common::auth::send(
         &state,

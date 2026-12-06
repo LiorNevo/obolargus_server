@@ -134,6 +134,7 @@ async fn openapi_document_is_served_as_json_with_every_registered_path() {
             "/api/automation/templates/{template_id}",
             "/api/automation/triggers/{trigger_id}",
             "/api/automation/triggers/{trigger_id}/invoke",
+            "/api/bx-wealth/corpus-location",
             "/api/bx-wealth/datasets",
             "/api/bx-wealth/datasets/{dataset_id}",
             "/api/bx-wealth/datasets/{dataset_id}/approve",

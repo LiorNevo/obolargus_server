@@ -1,5 +1,7 @@
 //! BX Wealth status route.
 
+use std::sync::{LazyLock, Mutex};
+
 use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
@@ -12,6 +14,54 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::bx_wealth::owner::require_primary_owner;
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
+
+static CORPUS_ROOT: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Current BX corpus root: the owner override, or the configured default.
+pub fn corpus_root(state: &AppState) -> String {
+    CORPUS_ROOT
+        .lock()
+        .ok()
+        .and_then(|value| value.clone())
+        .unwrap_or_else(|| state.config.bx_wealth_corpus_dir.clone())
+}
+
+/// Request for updating the corpus location.
+#[derive(Debug, serde::Deserialize, ToSchema)]
+pub struct CorpusLocationRequest {
+    /// New root; null restores the configured default.
+    pub path: Option<String>,
+}
+
+/// `PATCH /api/bx-wealth/corpus-location`
+#[utoipa::path(
+    patch,
+    path = "/api/bx-wealth/corpus-location",
+    tag = "bx-wealth",
+    summary = "Update the BX Wealth corpus location",
+    request_body = CorpusLocationRequest,
+    responses((status = 200, description = "OK", body = serde_json::Value))
+)]
+pub async fn update_corpus_location(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(request): Json<CorpusLocationRequest>,
+) -> ApiResult<serde_json::Value> {
+    require_primary_owner(&state, &auth).map_err(map_bx_error)?;
+    let path = request.path.filter(|path| !path.trim().is_empty());
+    {
+        let mut root = CORPUS_ROOT.lock().map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "corpus location lock poisoned",
+            )
+        })?;
+        *root = path.clone();
+    }
+    let current = path.unwrap_or_else(|| state.config.bx_wealth_corpus_dir.clone());
+    Ok(Json(serde_json::json!({ "corpus_root": current })))
+}
 
 /// Last import run summary.
 #[derive(Debug, Serialize, ToSchema)]
@@ -152,8 +202,8 @@ pub async fn status(
         .map_err(|error| map_bx_error(error.into()))?;
 
     Ok(Json(BxWealthStatusResponse {
-        corpus_root: state.config.bx_wealth_corpus_dir.clone(),
-        corpus_present: std::path::Path::new(&state.config.bx_wealth_corpus_dir).is_dir(),
+        corpus_root: corpus_root(&state),
+        corpus_present: std::path::Path::new(&corpus_root(&state)).is_dir(),
         schema_version,
         owner_scope: "primary".to_string(),
         last_import_run: last_run.map(|(id, kind, status, ended_at)| StatusRun {

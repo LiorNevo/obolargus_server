@@ -164,6 +164,7 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("delete", "/api/imports/{session_id}/files/{file_id}"),
     ("patch", "/api/imports/settings/source-location"),
     ("get", "/api/bx-wealth/status"),
+    ("patch", "/api/bx-wealth/corpus-location"),
     ("post", "/api/bx-wealth/organize"),
     ("post", "/api/bx-wealth/imports"),
     ("get", "/api/bx-wealth/imports/{run_id}"),
