@@ -168,12 +168,21 @@ pub async fn detail(
     })))
 }
 
+/// Upload options.
+#[derive(Debug, Deserialize)]
+pub struct UploadOptions {
+    /// Store files and return before parsing starts.
+    #[serde(default)]
+    pub defer: bool,
+}
+
 /// `POST /api/imports/{session_id}/files`
 #[utoipa::path(post, path = "/api/imports/{session_id}/files", tag = "imports", summary = "Upload files to an import session", params(("session_id" = Uuid, Path)), responses((status = 200, description = "OK", body = serde_json::Value)))]
 pub async fn upload(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Path(session_id): Path<Uuid>,
+    Query(options): Query<UploadOptions>,
     mut multipart: Multipart,
 ) -> ApiResult<Value> {
     let pool = require_pool(&state)?;
@@ -238,6 +247,12 @@ pub async fn upload(
             "no file field was uploaded",
         ));
     }
+    if options.defer {
+        let session = get_session(pool, &auth.owner_id, session_id)
+            .await
+            .map_err(map_error)?;
+        return Ok(Json(json!({ "session": session, "files": stored })));
+    }
     let processed = process_session(
         pool,
         &runtime.storage,
@@ -248,6 +263,42 @@ pub async fn upload(
     .await
     .map_err(map_error)?;
     Ok(Json(json!({ "session": processed, "files": stored })))
+}
+
+/// `POST /api/imports/{session_id}/process`
+#[utoipa::path(post, path = "/api/imports/{session_id}/process", tag = "imports", summary = "Start background parsing", params(("session_id" = Uuid, Path)), responses((status = 200, description = "OK", body = serde_json::Value)))]
+pub async fn process(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path(session_id): Path<Uuid>,
+) -> ApiResult<Value> {
+    let pool = require_pool(&state)?.clone();
+    let session = get_session(&pool, &auth.owner_id, session_id)
+        .await
+        .map_err(map_error)?;
+    if matches!(session.status.as_str(), "complete" | "discarded") {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "session cannot be processed",
+        ));
+    }
+    let runtime = ImportRuntime::from_config(&state.config);
+    let owner = auth.owner_id.clone();
+    tokio::spawn(async move {
+        if let Err(error) = process_session(
+            &pool,
+            &runtime.storage,
+            &runtime.registry,
+            &owner,
+            session_id,
+        )
+        .await
+        {
+            tracing::error!(%error, "background import processing failed");
+        }
+    });
+    Ok(Json(json!({ "status": "processing" })))
 }
 
 /// `POST /api/imports/{session_id}/detect`

@@ -183,6 +183,7 @@ async fn openapi_document_is_served_as_json_with_every_registered_path() {
             "/api/imports/{session_id}/files/{file_id}/content",
             "/api/imports/{session_id}/mappings",
             "/api/imports/{session_id}/preview",
+            "/api/imports/{session_id}/process",
             "/api/imports/{session_id}/report",
             "/api/market-data/assets/{asset_id}/coverage",
             "/api/market-data/calendar-assignments",

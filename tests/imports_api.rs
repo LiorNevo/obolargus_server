@@ -196,6 +196,90 @@ async fn upload_endpoint_accepts_multipart() {
 }
 
 #[tokio::test]
+async fn deferred_upload_returns_before_parsing_and_process_completes_it() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = pool().await else { return };
+    let (identity, recipient) = package::keygen();
+    let storage = StorageConfig {
+        recipient,
+        identity,
+        allowed_mime_types: vec!["text/csv".to_string()],
+        ..StorageConfig::default()
+    };
+    let (state, token, actor) = harness(pool.clone(), storage);
+    let owner = actor.to_string();
+    let session = create_session(&pool, &owner, "upload", None).await.unwrap();
+    let boundary = format!("----obolargus{}", SEQ.fetch_add(1, Ordering::Relaxed));
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"td.csv\"\r\nContent-Type: text/csv\r\n\r\nDate,Description,Debit,Credit,Balance\r\n2026-01-02,Example,10.00,,100.00\r\n--{boundary}--\r\n"
+    );
+    let response = common::auth::raw_send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/files?defer=true", session.id),
+        body.into_bytes(),
+        Some(&format!("multipart/form-data; boundary={boundary}")),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let uploaded = common::auth::json(response).await;
+    assert_eq!(uploaded["session"]["status"], "created");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/process", session.id),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let started = common::auth::json(response).await;
+    assert_eq!(started["status"], "processing");
+
+    let mut status = String::new();
+    for _ in 0..100 {
+        let response = common::auth::send(
+            &state,
+            axum::http::Method::GET,
+            &format!("/api/imports/{}", session.id),
+            None,
+            Some(&token),
+        )
+        .await;
+        let response = common::auth::assert_status(response, StatusCode::OK);
+        let detail = common::auth::json(response).await;
+        status = detail["session"]["status"].as_str().unwrap().to_string();
+        if status != "parsing" && status != "created" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, "review");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/discard", session.id),
+        None,
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/process", session.id),
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn upload_endpoint_accepts_a_file_larger_than_axums_two_megabyte_default() {
     let _guard = LOCK.lock().await;
     let Some(pool) = pool().await else { return };

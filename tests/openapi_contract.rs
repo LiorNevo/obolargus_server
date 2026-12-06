@@ -153,6 +153,7 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("post", "/api/imports/scan"),
     ("get", "/api/imports/{session_id}"),
     ("post", "/api/imports/{session_id}/files"),
+    ("post", "/api/imports/{session_id}/process"),
     ("post", "/api/imports/{session_id}/detect"),
     ("get", "/api/imports/{session_id}/preview"),
     ("post", "/api/imports/{session_id}/decisions"),

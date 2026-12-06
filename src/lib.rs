@@ -206,6 +206,7 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::imports::adapters))
         .routes(routes!(routes::imports::detail))
         .routes(routes!(routes::imports::upload))
+        .routes(routes!(routes::imports::process))
         .routes(routes!(routes::imports::detect))
         .routes(routes!(routes::imports::get_preview))
         .routes(routes!(routes::imports::decide))
