@@ -139,6 +139,46 @@ pub struct AppConfig {
     #[envconfig(from = "MAINTENANCE_INTERVAL_SECONDS", default = "86400")]
     pub maintenance_interval_seconds: u64,
 
+    // ---- BX Wealth corpus (spec 040) ----
+    /// Root directory of the BX Wealth document corpus.
+    #[envconfig(from = "BX_WEALTH_CORPUS_DIR", default = "BX Wealth")]
+    pub bx_wealth_corpus_dir: String,
+    /// Directory where encrypted seed migration packages are written.
+    #[envconfig(from = "BX_WEALTH_PACKAGE_DIR", default = "bx_wealth_migrations")]
+    pub bx_wealth_package_dir: String,
+    /// Maximum size of one document served or embedded.
+    #[envconfig(from = "BX_WEALTH_MAX_DOCUMENT_BYTES", default = "16777216")]
+    pub bx_wealth_max_document_bytes: usize,
+
+    // ---- Generic document import platform ----
+    /// Maximum bytes accepted for one document upload.
+    #[envconfig(from = "IMPORT_MAX_FILE_BYTES", default = "20971520")]
+    pub import_max_file_bytes: u64,
+    /// Comma-separated MIME types accepted for document uploads.
+    #[envconfig(
+        from = "IMPORT_ALLOWED_MIME_TYPES",
+        default = "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )]
+    pub import_allowed_mime_types: String,
+    /// Temporary directory for PDF extraction and import artifacts.
+    #[envconfig(from = "IMPORT_TEMP_DIR", default = "obolargus_imports/tmp")]
+    pub import_temp_dir: String,
+    /// Comma-separated enabled import adapter ids.
+    #[envconfig(
+        from = "IMPORT_ENABLED_ADAPTERS",
+        default = "bx_wealth,schwab,td_bank,w2"
+    )]
+    pub import_enabled_adapters: String,
+    /// Optional watched-folder source.
+    #[envconfig(from = "IMPORT_WATCHED_FOLDER", default = "")]
+    pub import_watched_folder: String,
+    /// age recipient public key for runtime upload encryption.
+    #[envconfig(from = "IMPORT_AGE_RECIPIENT", default = "")]
+    pub import_age_recipient: String,
+    /// age identity file for runtime upload decryption.
+    #[envconfig(from = "IMPORT_AGE_IDENTITY_FILE", default = "")]
+    pub import_age_identity_file: String,
+
     // ---- Automation flow engine (spec 030) ----
     /// Enables automation routes and background loops.
     #[envconfig(from = "AUTOMATION_ENABLED", default = "true")]
@@ -483,6 +523,16 @@ impl Default for AppConfig {
             data_load_max_concurrency: 32,
             data_load_starts_per_minute: 10,
             maintenance_interval_seconds: 86_400,
+            bx_wealth_corpus_dir: "BX Wealth".to_string(),
+            bx_wealth_package_dir: "bx_wealth_migrations".to_string(),
+            bx_wealth_max_document_bytes: 16_777_216,
+            import_max_file_bytes: 20_971_520,
+            import_allowed_mime_types: "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+            import_temp_dir: "obolargus_imports/tmp".to_string(),
+            import_enabled_adapters: "bx_wealth,schwab,td_bank,w2".to_string(),
+            import_watched_folder: String::new(),
+            import_age_recipient: String::new(),
+            import_age_identity_file: String::new(),
             automation_enabled: true,
             automation_actor_id: "dev-user".to_string(),
             automation_run_retention_days: 90,
@@ -769,6 +819,21 @@ impl AppConfig {
         if self.data_load_stale_after_seconds <= 0 {
             return Err(ConfigError::Load(
                 "DATA_LOAD_STALE_AFTER_SECONDS must be >= 1".to_string(),
+            ));
+        }
+        if self.bx_wealth_max_document_bytes == 0 {
+            return Err(ConfigError::Load(
+                "BX_WEALTH_MAX_DOCUMENT_BYTES must be > 0".to_string(),
+            ));
+        }
+        if self.bx_wealth_corpus_dir.trim().is_empty() {
+            return Err(ConfigError::Load(
+                "BX_WEALTH_CORPUS_DIR must be non-empty".to_string(),
+            ));
+        }
+        if self.bx_wealth_package_dir.trim().is_empty() {
+            return Err(ConfigError::Load(
+                "BX_WEALTH_PACKAGE_DIR must be non-empty".to_string(),
             ));
         }
         self.validate_automation()?;

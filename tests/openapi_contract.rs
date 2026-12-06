@@ -147,6 +147,42 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("delete", "/api/morpheus/approvals/standing/{approval_id}"),
     ("get", "/api/morpheus/surfaces/catalog"),
     ("post", "/api/morpheus/surfaces/{surface_id}/actions"),
+    ("get", "/api/imports"),
+    ("post", "/api/imports"),
+    ("get", "/api/imports/adapters"),
+    ("post", "/api/imports/scan"),
+    ("get", "/api/imports/{session_id}"),
+    ("post", "/api/imports/{session_id}/files"),
+    ("post", "/api/imports/{session_id}/detect"),
+    ("get", "/api/imports/{session_id}/preview"),
+    ("post", "/api/imports/{session_id}/decisions"),
+    ("post", "/api/imports/{session_id}/mappings"),
+    ("post", "/api/imports/{session_id}/commit"),
+    ("post", "/api/imports/{session_id}/discard"),
+    ("get", "/api/imports/{session_id}/report"),
+    ("get", "/api/imports/{session_id}/files/{file_id}/content"),
+    ("delete", "/api/imports/{session_id}/files/{file_id}"),
+    ("patch", "/api/imports/settings/source-location"),
+    ("get", "/api/bx-wealth/status"),
+    ("post", "/api/bx-wealth/organize"),
+    ("post", "/api/bx-wealth/imports"),
+    ("get", "/api/bx-wealth/imports/{run_id}"),
+    ("get", "/api/bx-wealth/datasets"),
+    ("get", "/api/bx-wealth/datasets/{dataset_id}"),
+    ("get", "/api/bx-wealth/datasets/{dataset_id}/documents"),
+    ("get", "/api/bx-wealth/datasets/{dataset_id}/records"),
+    ("post", "/api/bx-wealth/datasets/{dataset_id}/decisions"),
+    ("post", "/api/bx-wealth/datasets/{dataset_id}/approve"),
+    ("post", "/api/bx-wealth/datasets/{dataset_id}/exclude"),
+    ("get", "/api/bx-wealth/portfolios"),
+    ("get", "/api/bx-wealth/portfolios/{portfolio_id}"),
+    ("get", "/api/bx-wealth/documents"),
+    ("get", "/api/bx-wealth/documents/{document_id}"),
+    ("get", "/api/bx-wealth/documents/{document_id}/content"),
+    ("get", "/api/bx-wealth/migrations"),
+    ("get", "/api/bx-wealth/migrations/{migration_set_id}"),
+    ("get", "/api/bx-wealth/tax"),
+    ("get", "/api/bx-wealth/tax/{tax_record_id}"),
 ];
 
 fn document() -> Value {
@@ -242,7 +278,9 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 || tag == "data-dictionary"
                 || tag == "data-load"
                 || tag == "automation"
-                || tag == "morpheus"),
+                || tag == "morpheus"
+                || tag == "bx-wealth"
+                || tag == "imports"),
             "{method} {path} must carry a known tag"
         );
         assert!(
@@ -424,6 +462,42 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                     "{method} {path} {status} must document a JSON error envelope"
                 );
             }
+            continue;
+        }
+
+        // Import-platform routes document a JSON success body. The content
+        // route streams the original file instead.
+        if path.starts_with("/api/imports") {
+            if path.ends_with("/content") {
+                assert!(statuses.contains("200"));
+                continue;
+            }
+            let success = statuses
+                .iter()
+                .find(|status| status.starts_with('2'))
+                .unwrap_or_else(|| panic!("{method} {path} has no success status"));
+            assert!(
+                responses[*success]["content"]["application/json"].is_object(),
+                "{method} {path} must document a JSON success body"
+            );
+            continue;
+        }
+
+        // BX Wealth routes use the shared JSON error envelope. The document
+        // content route streams the original file rather than JSON.
+        if path.starts_with("/api/bx-wealth/") {
+            if path.ends_with("/content") {
+                assert!(statuses.contains("200"));
+                continue;
+            }
+            let success = statuses
+                .iter()
+                .find(|status| status.starts_with('2'))
+                .unwrap_or_else(|| panic!("{method} {path} has no success status"));
+            assert!(
+                responses[*success]["content"]["application/json"].is_object(),
+                "{method} {path} must document a JSON success body"
+            );
             continue;
         }
 

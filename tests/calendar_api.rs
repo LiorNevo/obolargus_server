@@ -18,6 +18,8 @@ use obolargus_core::market_data::calendar::{
 use obolargus_server::config::AppConfig;
 use obolargus_server::{AppState, router};
 
+static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn migrated_pool() -> Option<PgPool> {
     let url = std::env::var("TEST_DATABASE_URL")
         .ok()
@@ -91,6 +93,7 @@ async fn seed_asset(pool: &PgPool, symbol: &str) -> uuid::Uuid {
 
 #[tokio::test]
 async fn coverage_endpoint_returns_calendar_truth() {
+    let _guard = DB_LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -142,6 +145,7 @@ async fn coverage_endpoint_returns_calendar_truth() {
 
 #[tokio::test]
 async fn management_surface_lists_imports_assigns_and_retires() {
+    let _guard = DB_LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -293,6 +297,7 @@ async fn management_surface_lists_imports_assigns_and_retires() {
 
 #[tokio::test]
 async fn management_error_branches_are_explicit() {
+    let _guard = DB_LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };

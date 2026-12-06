@@ -10,8 +10,10 @@
 
 pub mod auth;
 pub mod automation;
+pub mod bx_wealth;
 pub mod config;
 pub mod docs;
+pub mod imports_state;
 pub mod market_data_provider;
 pub mod morpheus;
 pub mod routes;
@@ -21,6 +23,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::header::HeaderValue;
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -121,6 +124,16 @@ pub fn router(state: AppState) -> Router {
 
     let (api_router, document) = api_router().split_for_parts();
     let document = with_document_metadata(document);
+    // Axum's multipart default is 2 MB. The import config allows larger
+    // documents, so raise the request cap to a few max-size files plus
+    // multipart overhead. Per-file size and MIME checks still run in the
+    // upload handler.
+    let body_limit = state
+        .config
+        .import_max_file_bytes
+        .saturating_mul(4)
+        .saturating_add(1024 * 1024)
+        .min(256 * 1024 * 1024) as usize;
     let auth_state = state.clone();
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(cors_origins(&state.config)))
@@ -138,6 +151,7 @@ pub fn router(state: AppState) -> Router {
     // then request tracing (innermost).
     api_router
         .merge(docs::swagger_routes(document))
+        .layer(DefaultBodyLimit::max(body_limit))
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn_with_state(
             auth_state,
@@ -187,6 +201,42 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::data_load::get_history_handler))
         .routes(routes!(routes::data_load::get_progress_handler))
         .routes(routes!(routes::data_load::stop_range_handler))
+        .routes(routes!(routes::imports::create))
+        .routes(routes!(routes::imports::list))
+        .routes(routes!(routes::imports::adapters))
+        .routes(routes!(routes::imports::detail))
+        .routes(routes!(routes::imports::upload))
+        .routes(routes!(routes::imports::detect))
+        .routes(routes!(routes::imports::get_preview))
+        .routes(routes!(routes::imports::decide))
+        .routes(routes!(routes::imports::mappings))
+        .routes(routes!(routes::imports::commit))
+        .routes(routes!(routes::imports::discard))
+        .routes(routes!(routes::imports::report))
+        .routes(routes!(routes::imports::content))
+        .routes(routes!(routes::imports::delete_file))
+        .routes(routes!(routes::imports::update_source_location))
+        .routes(routes!(routes::imports::scan))
+        .routes(routes!(routes::bx_wealth::status::status))
+        .routes(routes!(routes::bx_wealth::datasets::list_datasets))
+        .routes(routes!(routes::bx_wealth::datasets::get_dataset))
+        .routes(routes!(routes::bx_wealth::datasets::list_documents))
+        .routes(routes!(routes::bx_wealth::datasets::list_records))
+        .routes(routes!(routes::bx_wealth::datasets::decide))
+        .routes(routes!(routes::bx_wealth::datasets::approve))
+        .routes(routes!(routes::bx_wealth::datasets::exclude))
+        .routes(routes!(routes::bx_wealth::portfolios::hierarchy))
+        .routes(routes!(routes::bx_wealth::portfolios::detail))
+        .routes(routes!(routes::bx_wealth::documents::list))
+        .routes(routes!(routes::bx_wealth::documents::detail))
+        .routes(routes!(routes::bx_wealth::documents::content))
+        .routes(routes!(routes::bx_wealth::migrations::list))
+        .routes(routes!(routes::bx_wealth::migrations::detail))
+        .routes(routes!(routes::bx_wealth::tax::list))
+        .routes(routes!(routes::bx_wealth::tax::detail))
+        .routes(routes!(routes::bx_wealth::runs::organize_corpus))
+        .routes(routes!(routes::bx_wealth::runs::start_import))
+        .routes(routes!(routes::bx_wealth::runs::get_run))
         .routes(routes!(routes::temporal::list_fact_types))
         .routes(routes!(routes::temporal::get_fact))
         .routes(routes!(routes::temporal::append_fact_handler))

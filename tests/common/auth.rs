@@ -186,3 +186,25 @@ pub fn assert_status(response: Response, expected: StatusCode) -> Response {
     assert_eq!(response.status(), expected);
     response
 }
+
+/// Sends a raw request body with an explicit content type.
+pub async fn raw_send(
+    state: &AppState,
+    method: Method,
+    uri: &str,
+    body: Vec<u8>,
+    content_type: Option<&str>,
+    bearer: Option<&str>,
+) -> Response {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(content_type) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    router(state.clone())
+        .oneshot(builder.body(Body::from(body)).expect("request"))
+        .await
+        .expect("response")
+}

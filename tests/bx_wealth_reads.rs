@@ -1,0 +1,1021 @@
+//! BX Wealth read API tests: hierarchy, documents, tax, and migrations.
+//!
+//! Database-gated: skips as a passing no-op when no test database is set.
+
+#[path = "common/mod.rs"]
+mod common;
+
+use axum::http::StatusCode;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use obolargus_server::AppState;
+use obolargus_server::bx_wealth::owner::{final_owner_id, is_primary_owner};
+
+const OWNER: &str = "bx-wealth-primary";
+
+static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn reset_bx(pool: &PgPool) {
+    sqlx::query(
+        "TRUNCATE bx_document_content, bx_document_links, bx_documents,
+                  bx_distribution_withholdings, bx_distributions, bx_contributions,
+                  bx_capital_calls, bx_valuation_snapshots, bx_investment_details,
+                  bx_bx_equity_snapshots, bx_bx_equity_awards,
+                  bx_bx_equity_vesting, bx_bx_equity_distributions,
+                  bx_tax_line_items, bx_tax_records, bx_reconciliations,
+                  bx_commitments, bx_forecasts, bx_exceptions,
+                  bx_review_decisions, bx_staged_reconciliations,
+                  bx_staged_records, bx_staged_documents, bx_staged_datasets,
+                  bx_migration_files, bx_migration_sets, bx_import_run_documents,
+                  bx_import_runs CASCADE",
+    )
+    .execute(pool)
+    .await
+    .expect("truncate BX records");
+    sqlx::query(
+        "DELETE FROM portfolios WHERE id IN (SELECT portfolio_id FROM bx_wealth_portfolios)",
+    )
+    .execute(pool)
+    .await
+    .expect("delete BX portfolios");
+    sqlx::query(
+        "TRUNCATE bx_wealth_portfolios, bx_wealth_assets,
+                  bx_approved_datasets, bx_funds CASCADE",
+    )
+    .execute(pool)
+    .await
+    .expect("truncate BX reference tables");
+}
+
+async fn migrated_pool() -> Option<PgPool> {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .ok()
+        .or_else(|| std::env::var("DATABASE_URL").ok())?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await
+        .ok()?;
+    obolargus_core::bin_helpers::run_migrations(&pool)
+        .await
+        .ok()?;
+    Some(pool)
+}
+
+struct Fixture {
+    dataset: Uuid,
+    fund: Uuid,
+    root: Uuid,
+    strategy: Uuid,
+    fund_portfolio: Uuid,
+    bx_units: Uuid,
+    document: Uuid,
+    valuation: Uuid,
+    bx_snapshot: Uuid,
+    tax: Uuid,
+    migration: Uuid,
+}
+
+async fn seed(pool: &PgPool) -> Fixture {
+    let dataset = Uuid::new_v4();
+    let fund = Uuid::new_v4();
+    let root = Uuid::new_v4();
+    let strategy = Uuid::new_v4();
+    let fund_portfolio = Uuid::new_v4();
+    let bx_units = Uuid::new_v4();
+    let document = Uuid::new_v4();
+    let valuation = Uuid::new_v4();
+    let bx_snapshot = Uuid::new_v4();
+    let tax = Uuid::new_v4();
+    let migration = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO bx_approved_datasets
+             (id, owner_id, version, corpus_fingerprint, approved_at, approved_by)
+         VALUES ($1, $2, 1, 'test-fingerprint', NOW(), 'test')",
+    )
+    .bind(dataset)
+    .bind(OWNER)
+    .execute(pool)
+    .await
+    .expect("dataset");
+    sqlx::query(
+        "INSERT INTO bx_funds
+             (id, owner_id, short_code, legal_name, strategy)
+         VALUES ($1, $2, 'BREP X', 'Blackstone Real Estate Partners X', 'real_estate')",
+    )
+    .bind(fund)
+    .bind(OWNER)
+    .execute(pool)
+    .await
+    .expect("fund");
+    for (id, name, parent, kind, strategy_value, fund_value) in [
+        (root, "BX Wealth — Test", None, "root", None, None),
+        (
+            strategy,
+            "Real Estate",
+            Some(root),
+            "strategy",
+            Some("real_estate"),
+            None,
+        ),
+        (
+            fund_portfolio,
+            "BREP X",
+            Some(strategy),
+            "fund",
+            Some("real_estate"),
+            Some(fund),
+        ),
+        (
+            bx_units,
+            "BX Units",
+            Some(root),
+            "corporate_equity",
+            None,
+            None,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO portfolios (id, name, purpose, created_by, parent_id)
+             VALUES ($1, $2, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(OWNER)
+        .bind(parent)
+        .execute(pool)
+        .await
+        .expect("portfolio");
+        sqlx::query(
+            "INSERT INTO bx_wealth_portfolios
+                 (portfolio_id, owner_id, node_kind, strategy, fund_id, sort_order, status)
+             VALUES ($1, $2, $3, $4, $5, 0, 'active')",
+        )
+        .bind(id)
+        .bind(OWNER)
+        .bind(kind)
+        .bind(strategy_value)
+        .bind(fund_value)
+        .execute(pool)
+        .await
+        .expect("mapping");
+    }
+    let bytes = b"BX Wealth fixture document";
+    let sha = obolargus_core::bx_wealth::migrations::package::sha256_hex(bytes);
+    sqlx::query(
+        "INSERT INTO bx_documents
+             (id, owner_id, dataset_id, document_key, report_key, original_filename,
+              canonical_filename, original_relative_path, organized_relative_path,
+              sha256, size_bytes, mime_type, document_family, document_date, page_count)
+         VALUES ($1, $2, $3, 'doc-1', 'report-1', 'capital_call.pdf', 'capital_call.pdf',
+                 'capital_call.pdf', 'capital_call.pdf', $4, $5, 'application/pdf',
+                 'capital_call', '2026-02-12', 2)",
+    )
+    .bind(document)
+    .bind(OWNER)
+    .bind(dataset)
+    .bind(&sha)
+    .bind(bytes.len() as i64)
+    .execute(pool)
+    .await
+    .expect("document");
+    sqlx::query(
+        "INSERT INTO bx_document_content
+             (document_id, content, sha256, size_bytes, mime_type)
+         VALUES ($1, $2, $3, $4, 'application/pdf')",
+    )
+    .bind(document)
+    .bind(bytes)
+    .bind(&sha)
+    .bind(bytes.len() as i64)
+    .execute(pool)
+    .await
+    .expect("content");
+    sqlx::query(
+        "INSERT INTO bx_valuation_snapshots
+             (id, dataset_id, owner_id, fund_id, portfolio_id, as_of_date,
+              total_remaining_invested_capital, total_net_invested,
+              unrealized_invested_capital, total_unrealized_value,
+              source_document_id, source_page, natural_key, knowledge_at)
+         VALUES ($1, $2, $3, $4, $5, '2026-09-30', 49922, 65700, 48954, 65700,
+                 $6, 1, 'valuation:test', NOW())",
+    )
+    .bind(valuation)
+    .bind(dataset)
+    .bind(OWNER)
+    .bind(fund)
+    .bind(fund_portfolio)
+    .bind(document)
+    .execute(pool)
+    .await
+    .expect("valuation");
+    sqlx::query(
+        "INSERT INTO bx_bx_equity_snapshots
+             (id, dataset_id, owner_id, portfolio_id, as_of_date, units_granted,
+              gross_withheld_for_taxes, net_units, unvested_units,
+              vested_restricted_units, total_awards_settled, value_per_unit,
+              total_value, source_document_id, source_page, natural_key)
+         VALUES ($1, $2, $3, $4, '2026-10-01', 3808, 536, 723, 2282, 267, 2549,
+                 120, 305880, $5, 1, 'bx-equity:test')",
+    )
+    .bind(bx_snapshot)
+    .bind(dataset)
+    .bind(OWNER)
+    .bind(bx_units)
+    .bind(document)
+    .execute(pool)
+    .await
+    .expect("bx snapshot");
+    let contribution = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO bx_contributions
+             (id, dataset_id, owner_id, fund_id, portfolio_id, investment_key,
+              investment_name, effective_date, amount, amount_type,
+              source_document_id, source_page, natural_key, knowledge_at)
+         VALUES ($1, $2, $3, $4, $5, 'altus', 'Altus', '2026-02-23', 220.46,
+                 'mandatory', $6, 1, 'contribution:test', NOW())",
+    )
+    .bind(contribution)
+    .bind(dataset)
+    .bind(OWNER)
+    .bind(fund)
+    .bind(fund_portfolio)
+    .bind(document)
+    .execute(pool)
+    .await
+    .expect("contribution");
+    sqlx::query(
+        "INSERT INTO bx_distributions
+             (id, dataset_id, owner_id, fund_id, portfolio_id, investment_key,
+              investment_name, effective_date, subtotal_gross_distribution,
+              total_net_distribution, source_document_id, source_page,
+              natural_key, knowledge_at)
+         VALUES ($1, $2, $3, $4, $5, 'altus', 'Altus', '2026-02-25', 17.36,
+                 17.36, $6, 1, 'distribution:test', NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(dataset)
+    .bind(OWNER)
+    .bind(fund)
+    .bind(fund_portfolio)
+    .bind(document)
+    .execute(pool)
+    .await
+    .expect("distribution");
+
+    sqlx::query(
+        "INSERT INTO bx_tax_records
+             (id, dataset_id, owner_id, tax_year, fund_id, document_type,
+              jurisdiction, form_type, key_totals, source_document_id,
+              source_page, natural_key)
+         VALUES ($1, $2, $3, 2025, $4, 'schedule_k1', 'federal', 'K-1',
+                 '{\"Ordinary business income\": \"1234\"}', $5, 1, 'tax:test')",
+    )
+    .bind(tax)
+    .bind(dataset)
+    .bind(OWNER)
+    .bind(fund)
+    .bind(document)
+    .execute(pool)
+    .await
+    .expect("tax");
+    sqlx::query(
+        "INSERT INTO bx_tax_line_items
+             (id, tax_record_id, line_id, line_description, amount, sort_order)
+         VALUES (gen_random_uuid(), $1, 'ordinary-business-income',
+                 'Ordinary business income', 1234, 0)",
+    )
+    .bind(tax)
+    .execute(pool)
+    .await
+    .expect("tax line");
+    sqlx::query(
+        "INSERT INTO bx_migration_sets
+             (id, owner_id, dataset_id, package_version, schema_version,
+              corpus_fingerprint, status, manifest, generated_at)
+         VALUES ($1, $2, $3, 'bxw-test', '0021', 'test-fingerprint', 'applied',
+                 '{}'::jsonb, NOW())",
+    )
+    .bind(migration)
+    .bind(OWNER)
+    .bind(dataset)
+    .execute(pool)
+    .await
+    .expect("migration");
+    sqlx::query(
+        "INSERT INTO bx_migration_files
+             (migration_set_id, ordinal, kind, relative_path, plaintext_sha256,
+              ciphertext_sha256, size_bytes, status)
+         VALUES ($1, 1, 'seed', 'seed/0001_seed.sql.age', 'plain', 'cipher', 10, 'applied')",
+    )
+    .bind(migration)
+    .execute(pool)
+    .await
+    .expect("migration file");
+    Fixture {
+        dataset,
+        fund,
+        root,
+        strategy,
+        fund_portfolio,
+        bx_units,
+        document,
+        valuation,
+        bx_snapshot,
+        tax,
+        migration,
+    }
+}
+
+async fn cleanup(pool: &PgPool, fixture: &Fixture) {
+    sqlx::query("DELETE FROM bx_tax_line_items WHERE tax_record_id = $1")
+        .bind(fixture.tax)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_tax_records WHERE id = $1")
+        .bind(fixture.tax)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_document_content WHERE document_id = $1")
+        .bind(fixture.document)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_valuation_snapshots WHERE id = $1")
+        .bind(fixture.valuation)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_bx_equity_snapshots WHERE id = $1")
+        .bind(fixture.bx_snapshot)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_migration_sets WHERE id = $1")
+        .bind(fixture.migration)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_documents WHERE id = $1")
+        .bind(fixture.document)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_wealth_portfolios WHERE portfolio_id = ANY($1)")
+        .bind([
+            fixture.root,
+            fixture.strategy,
+            fixture.fund_portfolio,
+            fixture.bx_units,
+        ])
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM portfolios WHERE id = ANY($1)")
+        .bind([
+            fixture.root,
+            fixture.strategy,
+            fixture.fund_portfolio,
+            fixture.bx_units,
+        ])
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_approved_datasets WHERE id = $1")
+        .bind(fixture.dataset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_funds WHERE id = $1")
+        .bind(fixture.fund)
+        .execute(pool)
+        .await
+        .ok();
+}
+
+fn harness(pool: PgPool) -> (AppState, String, Uuid) {
+    let mut harness = common::auth::auth_harness();
+    harness.state.pool = Some(pool);
+    let actor = common::auth::seed_actor(&harness.auth, common::auth::ALICE, None);
+    let token = common::auth::access_token(&harness.auth, &actor);
+    (harness.state, token, actor.id)
+}
+
+#[tokio::test]
+async fn hierarchy_and_detail_return_seeded_values() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let fixture = seed(&pool).await;
+    let (state, token, _actor) = harness(pool.clone());
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(
+        body["reported_value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("371580")
+    );
+    assert_eq!(body["root"]["name"], "BX Wealth — Test");
+    assert_eq!(body["root"]["children"].as_array().unwrap().len(), 2);
+
+    for portfolio in [fixture.root, fixture.strategy] {
+        let response = common::auth::send(
+            &state,
+            axum::http::Method::GET,
+            &format!("/api/bx-wealth/portfolios/{portfolio}"),
+            None,
+            Some(&token),
+        )
+        .await;
+        common::auth::assert_status(response, StatusCode::OK);
+    }
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/portfolios/{}", fixture.fund_portfolio),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(
+        body["summary"]["reported_value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("65700")
+    );
+    assert_eq!(body["valuations"].as_array().unwrap().len(), 1);
+
+    cleanup(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn documents_tax_and_migrations_are_readable() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let fixture = seed(&pool).await;
+    let (state, token, _actor) = harness(pool.clone());
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/documents",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(
+        body["items"][0]["content_url"],
+        format!("/api/bx-wealth/documents/{}/content", fixture.document)
+    );
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/documents/{}/content", fixture.document),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let expected_etag = format!(
+        "\"{}\"",
+        obolargus_core::bx_wealth::migrations::package::sha256_hex(b"BX Wealth fixture document")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok()),
+        Some(expected_etag.as_str())
+    );
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/tax",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["fund_code"], "BREP X");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/tax/{}", fixture.tax),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["lines"].as_array().unwrap().len(), 1);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/migrations",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["package_version"], "bxw-test");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/migrations/{}", fixture.migration),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["package_version"], "bxw-test");
+
+    cleanup(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn non_primary_owner_is_forbidden() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let fixture = seed(&pool).await;
+    let (state, _token, _actor) = harness(pool.clone());
+    let bob = common::auth::seed_actor(&state.auth, common::auth::BOB, None);
+    let bob_token = common::auth::access_token(&state.auth, &bob);
+    assert!(!is_primary_owner(
+        &state,
+        &obolargus_server::auth::AuthUser {
+            actor_id: bob.id.to_string(),
+            owner_id: bob.id.to_string(),
+            email: bob.email.clone(),
+        }
+    ));
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios",
+        None,
+        Some(&bob_token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    cleanup(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn final_owner_maps_to_sentinel_only_for_the_primary_owner() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let (state, _token, _actor) = harness(pool);
+    let alice = common::auth::seed_actor(&state.auth, common::auth::ALICE, None);
+    let bob = common::auth::seed_actor(&state.auth, common::auth::BOB, None);
+    let alice_user = obolargus_server::auth::AuthUser {
+        actor_id: alice.id.to_string(),
+        owner_id: alice.id.to_string(),
+        email: alice.email.clone(),
+    };
+    let bob_user = obolargus_server::auth::AuthUser {
+        actor_id: bob.id.to_string(),
+        owner_id: bob.id.to_string(),
+        email: bob.email.clone(),
+    };
+    assert_eq!(final_owner_id(&state, &alice_user), OWNER);
+    assert_eq!(final_owner_id(&state, &bob_user), bob.id.to_string());
+}
+
+#[tokio::test]
+async fn staged_datasets_and_run_status_are_owner_scoped() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let (state, token, actor_id) = harness(pool.clone());
+    let owner = actor_id.to_string();
+    let run: Uuid = sqlx::query_scalar(
+        "INSERT INTO bx_import_runs
+             (owner_id, kind, status, phase, inputs, corpus_root, started_at)
+         VALUES ($1, 'extract', 'complete', 'report', '{}'::jsonb, 'BX Wealth', NOW())
+         RETURNING id",
+    )
+    .bind(&owner)
+    .fetch_one(&pool)
+    .await
+    .expect("run");
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO bx_staged_datasets
+             (owner_id, import_run_id, version, status, corpus_fingerprint,
+              manifest_key, record_counts, totals)
+         VALUES ($1, $2, 1, 'draft', 'sha256:test', 'manifest:test',
+                 '{\"contribution\": 1}'::jsonb, '{}'::jsonb)
+         RETURNING id",
+    )
+    .bind(&owner)
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .expect("dataset");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/datasets",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["id"], dataset.to_string());
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/imports/{run}"),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["status"], "complete");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/bx-wealth/datasets/{dataset}/decisions"),
+        Some(serde_json::json!({
+            "subject_type": "record",
+            "subject_key": "contribution:test",
+            "decision": "defer",
+            "reason": "needs review"
+        })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["status"], "recorded");
+
+    let decisions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bx_review_decisions WHERE dataset_id = $1")
+            .bind(dataset)
+            .fetch_one(&pool)
+            .await
+            .expect("decision count");
+    assert_eq!(decisions, 1);
+}
+
+async fn wait_for_run(state: &AppState, token: &str, run: &str) -> serde_json::Value {
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let response = common::auth::send(
+            state,
+            axum::http::Method::GET,
+            &format!("/api/bx-wealth/imports/{run}"),
+            None,
+            Some(token),
+        )
+        .await;
+        let response = common::auth::assert_status(response, StatusCode::OK);
+        let body = common::auth::json(response).await;
+        if body["status"] != "running" && body["status"] != "queued" {
+            return body;
+        }
+    }
+    panic!("run {run} did not finish");
+}
+
+#[tokio::test]
+async fn organize_import_review_and_status_routes() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let (mut state, token, _actor) = harness(pool.clone());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let corpus = std::env::temp_dir().join(format!("obolargus-server-bx-{stamp}"));
+    std::fs::create_dir_all(&corpus).unwrap();
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../obolargus_core/tests/fixtures/bx_wealth/sample.pdf");
+    std::fs::copy(&fixture, corpus.join("02-25-26 BREP X - Distribution.pdf")).unwrap();
+    state.config.bx_wealth_corpus_dir = corpus.to_string_lossy().into_owned();
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/organize",
+        Some(serde_json::json!({ "mode": "dry_run" })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    let run = body["run_id"].as_str().unwrap().to_string();
+    let finished = wait_for_run(&state, &token, &run).await;
+    assert_eq!(finished["status"], "complete");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/organize",
+        Some(serde_json::json!({ "mode": "nonsense" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/imports",
+        Some(serde_json::json!({})),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    let import_run = body["run_id"].as_str().unwrap().to_string();
+    let finished = wait_for_run(&state, &token, &import_run).await;
+    assert_eq!(finished["status"], "complete");
+
+    let seeded = seed(&pool).await;
+    sqlx::query(
+        "UPDATE bx_documents SET canonical_filename = 'M21944143 - BREP X 2.pdf' WHERE id = $1",
+    )
+    .bind(seeded.document)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for path in [
+        "/api/bx-wealth/documents".to_string(),
+        format!("/api/bx-wealth/documents/{}", seeded.document),
+    ] {
+        let response =
+            common::auth::send(&state, axum::http::Method::GET, &path, None, Some(&token)).await;
+        common::auth::assert_status(response, StatusCode::OK);
+    }
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/imports/{}", Uuid::new_v4()),
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let mut no_pool = state.clone();
+    no_pool.pool = None;
+    for path in [
+        "/api/bx-wealth/status",
+        "/api/bx-wealth/datasets",
+        "/api/bx-wealth/documents",
+        "/api/bx-wealth/migrations",
+        "/api/bx-wealth/portfolios",
+        "/api/bx-wealth/tax",
+    ] {
+        let response =
+            common::auth::send(&no_pool, axum::http::Method::GET, path, None, Some(&token)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/status",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(body["corpus_present"].as_bool().unwrap());
+    assert!(body["counts"]["documents"].as_i64().unwrap() >= 0);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/datasets",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    let dataset = body["items"][0]["id"].as_str().unwrap().to_string();
+
+    for path in [
+        format!("/api/bx-wealth/datasets/{dataset}"),
+        format!("/api/bx-wealth/datasets/{dataset}/documents"),
+        format!("/api/bx-wealth/datasets/{dataset}/records"),
+    ] {
+        let response =
+            common::auth::send(&state, axum::http::Method::GET, &path, None, Some(&token)).await;
+        common::auth::assert_status(response, StatusCode::OK);
+    }
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/bx-wealth/datasets/{dataset}/decisions"),
+        Some(serde_json::json!({
+            "subject_type": "portfolio",
+            "subject_key": "portfolio:test",
+            "decision": "approve",
+            "reason": "ok"
+        })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/bx-wealth/datasets/{dataset}/decisions"),
+        Some(serde_json::json!({
+            "subject_type": "portfolio",
+            "subject_key": "portfolio:test",
+            "decision": "nonsense",
+            "reason": "ok"
+        })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/bx-wealth/datasets/{dataset}/exclude"),
+        Some(serde_json::json!({ "reason": "x" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let document_key: Option<String> = sqlx::query_scalar(
+        "SELECT document_key FROM bx_staged_documents WHERE dataset_id = $1 LIMIT 1",
+    )
+    .bind(Uuid::parse_str(&dataset).unwrap())
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    let record_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM bx_staged_records WHERE dataset_id = $1 LIMIT 1")
+            .bind(Uuid::parse_str(&dataset).unwrap())
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/bx-wealth/datasets/{dataset}/exclude"),
+        Some(serde_json::json!({
+            "reason": "owner excluded",
+            "document_keys": document_key.into_iter().collect::<Vec<_>>(),
+            "record_ids": record_id.map(|id| vec![id.to_string()]).unwrap_or_default()
+        })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/bx-wealth/datasets/{dataset}/approve"),
+        Some(serde_json::json!({
+            "overrides": ["reconciliation:capital-call-2026-02-23"]
+        })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+
+    for path in [
+        "/api/bx-wealth/datasets/not-a-uuid".to_string(),
+        format!("/api/bx-wealth/datasets/{}", Uuid::new_v4()),
+        format!("/api/bx-wealth/documents/{}", Uuid::new_v4()),
+        format!("/api/bx-wealth/migrations/{}", Uuid::new_v4()),
+        format!("/api/bx-wealth/tax/{}", Uuid::new_v4()),
+        format!("/api/bx-wealth/portfolios/{}", Uuid::new_v4()),
+    ] {
+        let response =
+            common::auth::send(&state, axum::http::Method::GET, &path, None, Some(&token)).await;
+        assert!(
+            response.status() == StatusCode::NOT_FOUND
+                || response.status() == StatusCode::BAD_REQUEST,
+            "{path} returned {}",
+            response.status()
+        );
+    }
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/migrations",
+        None,
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/imports",
+        Some(serde_json::json!({ "corpus_root": "/does/not/exist" })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    let failed_run = body["run_id"].as_str().unwrap().to_string();
+    let finished = wait_for_run(&state, &token, &failed_run).await;
+    assert_eq!(finished["status"], "failed");
+
+    state.config.bx_wealth_corpus_dir = "/does/not/exist".to_string();
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/organize",
+        Some(serde_json::json!({ "mode": "apply" })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    let failed_organize = body["run_id"].as_str().unwrap().to_string();
+    let finished = wait_for_run(&state, &token, &failed_organize).await;
+    assert_eq!(finished["status"], "failed");
+
+    let collision = std::env::temp_dir().join(format!("obolargus-server-bx-collision-{stamp}"));
+    std::fs::create_dir_all(collision.join("private-equity/distributions/2026")).unwrap();
+    std::fs::copy(
+        &fixture,
+        collision.join("02-25-26 BREP X - Distribution.pdf"),
+    )
+    .unwrap();
+    std::fs::copy(
+        &fixture,
+        collision.join("private-equity/distributions/2026/2026-02-25 - BREP X - Distribution.pdf"),
+    )
+    .unwrap();
+    state.config.bx_wealth_corpus_dir = collision.to_string_lossy().into_owned();
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        "/api/bx-wealth/organize",
+        Some(serde_json::json!({ "mode": "apply" })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    let collision_run = body["run_id"].as_str().unwrap().to_string();
+    let finished = wait_for_run(&state, &token, &collision_run).await;
+    assert_eq!(finished["status"], "partial");
+
+    cleanup(&pool, &seeded).await;
+    std::fs::remove_dir_all(corpus).unwrap();
+    std::fs::remove_dir_all(collision).unwrap();
+}

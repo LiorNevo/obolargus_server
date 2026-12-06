@@ -3,10 +3,12 @@
 pub mod assets;
 pub mod auth;
 pub mod automation;
+pub mod bx_wealth;
 pub mod calendar;
 pub mod data_load;
 pub mod domain;
 pub mod health;
+pub mod imports;
 pub(crate) mod load_cancellation;
 pub mod market_data;
 pub mod morpheus;
