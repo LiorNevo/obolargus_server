@@ -273,7 +273,7 @@ async fn conversation_routes_cover_crud_and_validation() {
     let (status, status_body) = get(&app, "/api/morpheus/status").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(status_body["enabled"], true);
-    assert_eq!(status_body["catalog"]["tool_count"], 3);
+    assert_eq!(status_body["catalog"]["tool_count"], 4);
 
     let (status, _) = call(
         &app,

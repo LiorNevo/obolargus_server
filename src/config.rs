@@ -481,9 +481,9 @@ pub struct AppConfig {
 }
 
 impl Default for AppConfig {
-    /// The default configuration, matching the `envconfig` defaults
-    /// declared on each field. Used by tests and by callers that build
-    /// an `AppConfig` programmatically.
+    /// Test/dev defaults: authentication and scheduled tasks are disabled so
+    /// unit tests do not require Google/JWT credentials or spawn background
+    /// loops. Production configuration must come from `from_env()`.
     fn default() -> Self {
         Self {
             host: "127.0.0.1".to_string(),
@@ -711,14 +711,15 @@ impl AppConfig {
                 ));
             }
             let primary = self.primary_owner_email.trim().to_lowercase();
-            if primary.is_empty() {
-                return Err(ConfigError::Load(
-                    "PRIMARY_OWNER_EMAIL must be set when AUTH_ENABLED=true".to_string(),
-                ));
-            }
-            if !is_valid_email(&primary) {
+            if !primary.is_empty() && !is_valid_email(&primary) {
                 return Err(ConfigError::Load(
                     "PRIMARY_OWNER_EMAIL must be a valid email address".to_string(),
+                ));
+            }
+            if primary.is_empty() && emails.is_empty() {
+                return Err(ConfigError::Load(
+                    "PRIMARY_OWNER_EMAIL or GOOGLE_ALLOWED_EMAILS must be set when AUTH_ENABLED=true"
+                        .to_string(),
                 ));
             }
         } else if !self.host_is_loopback() && !self.allow_unauthenticated {

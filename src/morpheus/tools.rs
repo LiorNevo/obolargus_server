@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 
 use obolargus_core::domain::asset::entity::AssetSearchQuery;
 use obolargus_core::domain::asset::search_asset_options;
+use obolargus_core::market_data::audit::LoadRunContext;
+use obolargus_core::market_data::data_domain::DataDomain;
 use obolargus_core::market_data::history::{HistoryFilter, list_history};
+use obolargus_core::market_data::load::{
+    DEFAULT_ASSET_CURRENCY, IdentifierLoadConfig, run_identifier_load_with_snapshot,
+};
 use obolargus_core::market_data::types::{LatestBarRequest, TypedIdentifier};
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
 
@@ -36,6 +41,7 @@ pub async fn execute(
     let mut outcome = match tool_id {
         "assets.search" => assets_search(pool, arguments).await?,
         "market_data.lookup" => market_lookup(state, arguments).await?,
+        "market_data.load" => market_load(state, pool, owner_id, arguments).await?,
         "data_load.history" => data_load_history(state, pool, owner_id, arguments).await?,
         other => {
             return Err(MorpheusError::tool(
@@ -98,6 +104,62 @@ async fn assets_search(
     Ok(ToolOutcome {
         summary: format!("Found {} instruments.", items.len()),
         data: json!({ "items": items }),
+        truncated: false,
+    })
+}
+
+async fn market_load(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    owner_id: &str,
+    arguments: &Value,
+) -> Result<ToolOutcome, MorpheusError> {
+    let identifier = string_argument(arguments, "identifier").ok_or_else(|| {
+        MorpheusError::tool(ErrorCode::ToolInvalidArguments, "identifier is required")
+    })?;
+    let date = date_argument(arguments, "date")?
+        .ok_or_else(|| MorpheusError::tool(ErrorCode::ToolInvalidArguments, "date is required"))?;
+    let snapshot = state.market_data.snapshot();
+    let report = run_identifier_load_with_snapshot(
+        Some(pool),
+        &snapshot,
+        IdentifierLoadConfig {
+            identifiers: vec![TypedIdentifier::new("TICKER", identifier.clone())],
+            as_of_date: date,
+            preferred_source: None,
+            trigger: "morpheus".to_string(),
+            dry_run: false,
+            create_missing_assets: false,
+            default_currency: DEFAULT_ASSET_CURRENCY.to_string(),
+        },
+        &LoadRunContext {
+            data_domain: DataDomain::MarketData,
+            as_of_date: Some(date),
+            range_group_id: None,
+            range_from: None,
+            range_to: None,
+            range_concurrency: None,
+            owner_id: owner_id.to_string(),
+        },
+    )
+    .await
+    .map_err(|error| MorpheusError::tool(ErrorCode::ToolFailed, format!("market load: {error}")))?;
+    let summary = format!(
+        "Loaded {} row(s) for {identifier} on {date} (status {}).",
+        report.loaded,
+        report.status.as_str()
+    );
+    Ok(ToolOutcome {
+        summary,
+        data: json!({
+            "identifier": identifier,
+            "date": date.to_string(),
+            "status": report.status.as_str(),
+            "loaded": report.loaded,
+            "no_op": report.no_op,
+            "not_resolved": report.not_resolved,
+            "no_data_for_date": report.no_data_for_date,
+        }),
         truncated: false,
     })
 }
@@ -291,5 +353,42 @@ mod tests {
             .expect_err("unknown tool fails");
         assert_eq!(error.code(), ErrorCode::ToolFailed);
         assert!(format!("{error}").contains("not implemented"));
+    }
+
+    #[tokio::test]
+    async fn market_load_validates_arguments_and_runs_with_a_registry() {
+        use crate::market_data_provider::mock::MockMarketDataProvider;
+        use obolargus_core::market_data::registry::DataSourceRegistry;
+        use std::sync::Arc;
+
+        let Some((pool, _guard)) = obolargus_core::common::tx_pool().await else {
+            return;
+        };
+        let provider = MockMarketDataProvider::new("mock", &["TICKER"], 1);
+        let mut state =
+            crate::AppState::new(crate::config::AppConfig::default(), None).expect("state builds");
+        state.market_data =
+            Arc::new(DataSourceRegistry::new(vec![Arc::new(provider)]).expect("registry"));
+
+        assert!(
+            market_load(&state, &pool, "dev-user", &json!({}))
+                .await
+                .is_err()
+        );
+        assert!(
+            market_load(&state, &pool, "dev-user", &json!({ "identifier": "AAPL" }))
+                .await
+                .is_err()
+        );
+
+        let outcome = market_load(
+            &state,
+            &pool,
+            "dev-user",
+            &json!({ "identifier": "AAPL", "date": "2024-01-02" }),
+        )
+        .await
+        .expect("load report");
+        assert!(!outcome.summary.is_empty());
     }
 }

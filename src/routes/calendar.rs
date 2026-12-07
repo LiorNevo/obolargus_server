@@ -280,8 +280,8 @@ fn map_calendar_error(error: DomainError) -> CalendarApiError {
                         "error": {
                             "code": "assignment_overlap",
                             "message": "This instrument already has a calendar assignment in that period.",
+                            "details": {"id": id, "valid_from": from, "valid_to": to},
                         },
-                        "conflict": {"id": id, "valid_from": from, "valid_to": to},
                     })),
                 }
             }
@@ -290,13 +290,23 @@ fn map_calendar_error(error: DomainError) -> CalendarApiError {
                 "calendar_in_use",
                 "The calendar is in use; confirm the fallback.",
             ),
-            _ => api_error(StatusCode::INTERNAL_SERVER_ERROR, "infrastructure", &detail),
+            _ => {
+                tracing::error!(invariant, detail, "calendar invariant failure");
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "infrastructure",
+                    "The calendar request could not be completed.",
+                )
+            }
         },
-        other => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "infrastructure",
-            &other.to_string(),
-        ),
+        other => {
+            tracing::error!(error = %other, "calendar domain failure");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "The calendar request could not be completed.",
+            )
+        }
     }
 }
 

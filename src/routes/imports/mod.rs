@@ -45,11 +45,14 @@ fn map_error(error: ImportError) -> (StatusCode, Json<ErrorEnvelope>) {
         ImportError::Validation(_) => {
             api_error(StatusCode::BAD_REQUEST, "validation_error", message)
         }
-        ImportError::Storage(_) | ImportError::Encryption(_) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage_failure",
-            message,
-        ),
+        ImportError::Storage(_) | ImportError::Encryption(_) => {
+            tracing::error!(error = %message, "import storage/encryption failure");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_failure",
+                "The import could not be stored.",
+            )
+        }
         ImportError::Database(_) | ImportError::Io(_) | ImportError::Json(_) => {
             tracing::error!(error = %message, "import infrastructure failure");
             api_error(

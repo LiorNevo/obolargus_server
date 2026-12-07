@@ -320,20 +320,22 @@ pub async fn create_flow(
         Some(template) => {
             let mut document: FlowDocument =
                 serde_json::from_value(template.flow_json).map_err(|error| {
+                    tracing::error!(%error, "automation template decode failed");
                     api_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "internal_error",
-                        error.to_string(),
+                        "The automation template could not be read.",
                     )
                 })?;
             document.name = name.to_string();
             document.description = body.description.clone();
             document.tags = body.tags.clone();
             serde_json::to_value(document).map_err(|error| {
+                tracing::error!(%error, "automation template encode failed");
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal_error",
-                    error.to_string(),
+                    "The automation template could not be prepared.",
                 )
             })?
         }

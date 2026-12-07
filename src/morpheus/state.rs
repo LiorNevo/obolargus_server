@@ -208,8 +208,8 @@ mod tests {
 
     #[test]
     fn catalog_builds_all_empty_and_selected() {
-        assert_eq!(build_catalog("all").expect("all").specs().len(), 3);
-        assert_eq!(build_catalog("  ").expect("empty").specs().len(), 3);
+        assert_eq!(build_catalog("all").expect("all").specs().len(), 4);
+        assert_eq!(build_catalog("  ").expect("empty").specs().len(), 4);
         assert_eq!(
             build_catalog("assets.search,market_data.lookup")
                 .expect("selected")

@@ -1,7 +1,7 @@
 //! Provider implementations for the source-agnostic market data interface.
 //!
 //! Implements FR-010 / US3 of `specs/017-yahoo-data-source/spec.md`. The trait
-//! itself lives in `obolargus_core::market_data::trait`; this module hosts the
+//! itself lives in `obolargus_core::market_data::provider`; this module hosts the
 //! concrete providers (Yahoo Finance in v1) and the dispatcher that turns a
 //! `DataSourceConfig` into a built `Box<dyn MarketDataProvider>`.
 //!

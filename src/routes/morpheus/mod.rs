@@ -112,6 +112,13 @@ impl From<MorpheusError> for ApiError {
             | ErrorCode::CaptureWrongSurface
             | ErrorCode::ObservationRejected
             | ErrorCode::ActionRejected => StatusCode::BAD_REQUEST,
+            ErrorCode::TurnLimit => StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::Interrupted => StatusCode::CONFLICT,
+            ErrorCode::ProviderBadResponse => StatusCode::BAD_GATEWAY,
+            ErrorCode::ToolTimeout => StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::CompactionFailed | ErrorCode::AnswerTruncated => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
             ErrorCode::Infrastructure => StatusCode::INTERNAL_SERVER_ERROR,
             // Unknown future variants are server-side unless explicitly
             // classified above; never silently downgrade them to a 4xx.

@@ -160,7 +160,9 @@ pub async fn get_status(State(state): State<AppState>) -> ApiResult<StatusRespon
             config.morpheus_vision_model.clone()
         },
         available,
-        vision_available: config.morpheus_enabled && config.morpheus_vision_enabled,
+        // The vision implementation is not present in this build; do not
+        // advertise a capability the model cannot use.
+        vision_available: false,
         checked_at,
         last_error,
         catalog: CatalogSummary {
