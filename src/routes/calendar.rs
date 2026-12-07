@@ -58,11 +58,21 @@ fn map_domain_error(error: DomainError) -> CoverageError {
             code: "validation_error",
             message,
         },
-        other => CoverageError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: "infrastructure",
-            message: other.to_string(),
+        DomainError::InvariantViolation { .. }
+        | DomainError::Immutable { .. }
+        | DomainError::CannotDelete { .. } => CoverageError {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: error.to_string(),
         },
+        other => {
+            tracing::error!(error = %other, "calendar domain failure");
+            CoverageError {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "infrastructure",
+                message: "The calendar request could not be completed.".to_string(),
+            }
+        }
     }
 }
 

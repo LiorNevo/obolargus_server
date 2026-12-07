@@ -488,7 +488,7 @@ async fn documents_tax_and_migrations_are_readable() {
     assert_eq!(body["total"], 1);
     assert_eq!(
         body["items"][0]["content_url"],
-        format!("/api/bx-wealth/documents/{}/content", fixture.document)
+        format!("/bx-wealth/documents/{}/content", fixture.document)
     );
 
     let response = common::auth::send(

@@ -238,7 +238,7 @@ async fn reconcile_inject_triggers(
         let Some(next) = next else {
             continue;
         };
-        let _ = persistence::insert_inject_trigger(
+        if let Err(error) = persistence::insert_inject_trigger(
             pool,
             flow_id,
             version.id,
@@ -250,7 +250,16 @@ async fn reconcile_inject_triggers(
             next,
             actor_id,
         )
-        .await;
+        .await
+        {
+            tracing::error!(
+                flow_id = %flow_id,
+                version_id = %version.id,
+                node_id = %node.id,
+                error = %error,
+                "failed to register inject trigger; the flow is published without this schedule"
+            );
+        }
     }
 }
 

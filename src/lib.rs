@@ -1,12 +1,15 @@
 //! obolargus-server: Axum REST API backend.
 //!
-//! Skeleton crate for the Obolargus backend. Business endpoints and scheduled
-//! tasks are specified in `specs/architecture/architecture.md`; this crate
-//! currently provides the typed configuration layer, the health endpoint, and
-//! the router wiring. As of spec 017 it also hosts the Yahoo Finance provider
-//! and the source-agnostic market-data API.
+//! Hosts the 132-operation REST surface, default-deny Google/JWT auth, the
+//! market-data providers and load scheduler, the automation engine host, the
+//! Morpheus agent runtime, document imports, and the BX Wealth workspace.
+//! Design notes live in `specs/architecture/architecture.md`.
 
 #![forbid(unsafe_code)]
+// The shared JSON error envelope is intentionally returned by value from
+// handlers; boxing it would allocate on every error path without changing the
+// wire shape.
+#![allow(clippy::result_large_err)]
 
 pub mod auth;
 pub mod automation;
@@ -345,7 +348,24 @@ fn with_document_metadata(mut document: utoipa::openapi::OpenApi) -> utoipa::ope
          invariant in the Schemas section."
             .to_string(),
     );
-    document.tags = Some(vec![data_dictionary]);
+    let tag = |name: &str, description: &str| {
+        let mut tag = Tag::new(name);
+        tag.description = Some(description.to_string());
+        tag
+    };
+    document.tags = Some(vec![
+        data_dictionary,
+        tag("auth", "Google sign-in and token refresh"),
+        tag("health", "Liveness and database health"),
+        tag("automation", "Low-code workflow engine"),
+        tag("bx-wealth", "BX Wealth corpus and import workspace"),
+        tag("data-load", "Market-data load history and controls"),
+        tag("domain", "Domain schema and bitemporal facts"),
+        tag("imports", "Generic document imports"),
+        tag("market-data", "Market-data refresh, lookup, and calendar"),
+        tag("morpheus", "Morpheus agent chat"),
+        tag("temporal", "Bitemporal fact reads and writes"),
+    ]);
 
     add_bearer_security(&mut document);
 

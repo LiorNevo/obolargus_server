@@ -33,15 +33,30 @@ pub async fn execute(
     tool_id: &str,
     arguments: &Value,
 ) -> Result<ToolOutcome, MorpheusError> {
-    match tool_id {
-        "assets.search" => assets_search(pool, arguments).await,
-        "market_data.lookup" => market_lookup(state, arguments).await,
-        "data_load.history" => data_load_history(state, pool, owner_id, arguments).await,
-        other => Err(MorpheusError::tool(
-            ErrorCode::ToolFailed,
-            format!("tool is not implemented: {other}"),
-        )),
+    let mut outcome = match tool_id {
+        "assets.search" => assets_search(pool, arguments).await?,
+        "market_data.lookup" => market_lookup(state, arguments).await?,
+        "data_load.history" => data_load_history(state, pool, owner_id, arguments).await?,
+        other => {
+            return Err(MorpheusError::tool(
+                ErrorCode::ToolFailed,
+                format!("tool is not implemented: {other}"),
+            ));
+        }
+    };
+    let max = state.config.morpheus_tool_max_result_bytes;
+    if max > 0 {
+        let text = serde_json::to_string(&outcome.data).unwrap_or_default();
+        if text.len() > max {
+            let mut end = max;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            outcome.data = json!({ "truncated": true, "preview": &text[..end] });
+            outcome.truncated = true;
+        }
     }
+    Ok(outcome)
 }
 
 async fn assets_search(

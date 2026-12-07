@@ -36,24 +36,7 @@ use crate::AppState;
 /// API result alias.
 pub type ApiResult<T> = Result<Json<T>, ApiError>;
 
-/// Error body.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct ErrorBody {
-    /// Stable code.
-    pub code: String,
-    /// User-safe message.
-    pub message: String,
-    /// Optional details.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
-}
-
-/// Error envelope.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct ErrorEnvelope {
-    /// Error body.
-    pub error: ErrorBody,
-}
+pub use crate::routes::{ApiError as ErrorBody, ErrorEnvelope};
 
 /// API failure.
 #[derive(Debug)]
@@ -122,8 +105,17 @@ impl From<MorpheusError> for ApiError {
                 StatusCode::PAYLOAD_TOO_LARGE
             }
             ErrorCode::SkillChanged => StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::SkillUnavailable
+            | ErrorCode::SkillLoadNotFound
+            | ErrorCode::ToolInvalidArguments
+            | ErrorCode::CaptureDenied
+            | ErrorCode::CaptureWrongSurface
+            | ErrorCode::ObservationRejected
+            | ErrorCode::ActionRejected => StatusCode::BAD_REQUEST,
             ErrorCode::Infrastructure => StatusCode::INTERNAL_SERVER_ERROR,
-            _ => StatusCode::BAD_REQUEST,
+            // Unknown future variants are server-side unless explicitly
+            // classified above; never silently downgrade them to a 4xx.
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, error.code().as_str(), error.user_message())
     }
@@ -978,7 +970,7 @@ mod tests {
             (ErrorCode::ApprovalExpired, StatusCode::CONFLICT),
             (ErrorCode::ApprovalDenied, StatusCode::CONFLICT),
             (ErrorCode::Infrastructure, StatusCode::INTERNAL_SERVER_ERROR),
-            (ErrorCode::ToolFailed, StatusCode::BAD_REQUEST),
+            (ErrorCode::ToolFailed, StatusCode::INTERNAL_SERVER_ERROR),
             (ErrorCode::CompactionUnavailable, StatusCode::CONFLICT),
             (ErrorCode::CompactionBusy, StatusCode::CONFLICT),
             (ErrorCode::ContextOverflow, StatusCode::CONFLICT),

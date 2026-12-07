@@ -16,7 +16,7 @@ use crate::auth::AuthUser;
 use crate::bx_wealth::owner::{final_owner_id, require_primary_owner};
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<ApiErrorBody>)> {
     state.pool.as_ref().ok_or_else(|| {
@@ -398,5 +398,5 @@ fn quarter_end(year: i32, month: u32) -> NaiveDate {
         _ => (year, 12, 31),
     };
     NaiveDate::from_ymd_opt(year, month, day)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(year, 12, 31).unwrap())
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(NaiveDate::MAX))
 }

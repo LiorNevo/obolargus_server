@@ -19,24 +19,7 @@ use obolargus_core::automation::error::AutomationError;
 
 use crate::AppState;
 
-/// JSON error envelope shared with the rest of the API.
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ApiErrorBody {
-    /// Error details.
-    pub error: ApiErrorDetail,
-}
-
-/// One error code/message pair.
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ApiErrorDetail {
-    /// Stable machine-readable code.
-    pub code: String,
-    /// Operator-facing message.
-    pub message: String,
-    /// Optional structured details.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<serde_json::Value>,
-}
+pub use crate::routes::{ApiError as ApiErrorDetail, ErrorEnvelope as ApiErrorBody};
 
 /// Error response alias used by every automation handler.
 pub type ApiError = (StatusCode, Json<Box<ApiErrorBody>>);
@@ -76,13 +59,21 @@ pub fn map_error(error: AutomationError) -> ApiError {
         AutomationError::PayloadTooLarge(message) => {
             api_error(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
         }
-        AutomationError::Infrastructure(message) => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "service_unavailable",
-            message,
-        ),
+        AutomationError::Infrastructure(message) => {
+            tracing::error!(error = %message, "automation infrastructure failure");
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "The automation service is temporarily unavailable.",
+            )
+        }
         AutomationError::Internal(message) => {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message)
+            tracing::error!(error = %message, "automation internal failure");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "The automation request could not be completed.",
+            )
         }
     }
 }
@@ -153,5 +144,109 @@ impl<T> Page<T> {
             limit,
             offset,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn pagination_clamps_limit_and_offset() {
+        assert_eq!(
+            Pagination {
+                limit: None,
+                offset: None
+            }
+            .bounds(),
+            (50, 0)
+        );
+        assert_eq!(
+            Pagination {
+                limit: Some(0),
+                offset: Some(-5)
+            }
+            .bounds(),
+            (1, 0)
+        );
+        assert_eq!(
+            Pagination {
+                limit: Some(999),
+                offset: Some(12)
+            }
+            .bounds(),
+            (200, 12)
+        );
+    }
+
+    #[test]
+    fn page_builder_preserves_values() {
+        let page = Page::new(vec![1, 2], 2, 50, 0);
+        assert_eq!(page.items, vec![1, 2]);
+        assert_eq!(page.total, 2);
+        assert_eq!(page.limit, 50);
+        assert_eq!(page.offset, 0);
+    }
+
+    #[test]
+    fn map_error_covers_every_variant() {
+        let cases = [
+            (
+                AutomationError::Validation("bad".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                AutomationError::NotFound("missing".into()),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                AutomationError::Conflict("conflict".into()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                AutomationError::Unsupported("nope".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                AutomationError::PayloadTooLarge("big".into()),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                AutomationError::Infrastructure("down".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                AutomationError::Internal("boom".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (error, status) in cases {
+            assert_eq!(map_error(error).0, status);
+        }
+    }
+
+    #[test]
+    fn pool_and_enabled_guards_report_service_unavailable() {
+        let config = AppConfig {
+            automation_enabled: false,
+            ..AppConfig::default()
+        };
+        let state = crate::AppState::new(config, None).expect("state");
+        assert_eq!(
+            require_pool(&state).expect_err("no pool").0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            require_enabled(&state).expect_err("disabled").0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let config = AppConfig {
+            automation_enabled: true,
+            ..AppConfig::default()
+        };
+        let state = crate::AppState::new(config, None).expect("state");
+        assert!(require_enabled(&state).is_ok());
     }
 }

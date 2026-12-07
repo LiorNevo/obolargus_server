@@ -15,7 +15,7 @@ use chrono::{NaiveDate, Utc};
 use rust_decimal::Decimal;
 
 use obolargus_core::market_data::error::MarketDataProviderError;
-use obolargus_core::market_data::trait_::MarketDataProvider;
+use obolargus_core::market_data::provider::MarketDataProvider;
 use obolargus_core::market_data::types::{
     HistoricalRange, HistoricalRangeRequest, LatestBar, LatestBarRequest, PriceBar,
     TickerLookupHit, TickerLookupRequest, TickerLookupResult,

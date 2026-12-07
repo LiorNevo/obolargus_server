@@ -33,7 +33,7 @@ pub struct StartRunResponse {
     pub run_id: Uuid,
 }
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<ApiErrorBody>)> {
     state.pool.as_ref().ok_or_else(|| {

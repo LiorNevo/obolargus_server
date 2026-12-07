@@ -163,10 +163,17 @@ mod tests {
         )
         .await
         .expect("awaiting status");
-        let approval =
-            persistence::create_approval(&pool, turn.id, "tool", Uuid::new_v4(), "context", 0)
-                .await
-                .expect("expired approval");
+        let approval = persistence::create_approval(
+            &pool,
+            turn.id,
+            "tool",
+            Uuid::new_v4(),
+            "context",
+            0,
+            state.config.morpheus_max_pending_approvals,
+        )
+        .await
+        .expect("expired approval");
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(expiry_loop(state, shutdown_rx));

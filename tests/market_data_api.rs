@@ -14,8 +14,8 @@ use http_body_util::BodyExt;
 use obolargus_core::market_data::MarketDataProviderError;
 use tower::ServiceExt;
 
+use obolargus_core::market_data::provider::MarketDataProvider;
 use obolargus_core::market_data::registry::DataSourceRegistry;
-use obolargus_core::market_data::trait_::MarketDataProvider;
 use obolargus_core::market_data::types::{
     HistoricalRange, HistoricalRangeRequest, LatestBar, LatestBarRequest, TickerLookupHit,
     TickerLookupRequest, TickerLookupResult,
@@ -363,7 +363,7 @@ fn typed_errors_map_to_http_statuses() {
         ),
         (
             MarketDataProviderError::Unauthorized("x".into()),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::BAD_GATEWAY,
         ),
         (
             MarketDataProviderError::Transient("x".into()),
@@ -374,11 +374,11 @@ fn typed_errors_map_to_http_statuses() {
                 msg: "x".into(),
                 retry_after: None,
             },
-            StatusCode::BAD_GATEWAY,
+            StatusCode::TOO_MANY_REQUESTS,
         ),
         (
             MarketDataProviderError::Infrastructure("x".into()),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::INTERNAL_SERVER_ERROR,
         ),
     ];
 

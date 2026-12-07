@@ -14,7 +14,7 @@ use crate::auth::AuthUser;
 use crate::bx_wealth::owner::{final_owner_id, require_primary_owner};
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
-type ApiResult<T> = Result<axum::Json<T>, (StatusCode, axum::Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
 
 fn display_filename(filename: &str) -> String {
     let chars: Vec<char> = filename.chars().collect();
@@ -106,7 +106,7 @@ pub async fn list(
                 "size_bytes": row.size_bytes,
                 "mime_type": row.mime_type,
                 "page_count": row.page_count,
-                "content_url": format!("/api/bx-wealth/documents/{}/content", row.id),
+                "content_url": format!("/bx-wealth/documents/{}/content", row.id),
             })
         })
         .collect();
@@ -173,7 +173,7 @@ pub async fn detail(
         "size_bytes": row.7,
         "mime_type": row.8,
         "page_count": row.9,
-        "content_url": format!("/api/bx-wealth/documents/{}/content", row.0),
+        "content_url": format!("/bx-wealth/documents/{}/content", row.0),
     })))
 }
 

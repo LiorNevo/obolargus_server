@@ -27,7 +27,7 @@
 
 use obolargus_core::market_data::config::DataSourceConfig;
 use obolargus_core::market_data::error::MarketDataProviderError;
-use obolargus_core::market_data::trait_::MarketDataProvider;
+use obolargus_core::market_data::provider::MarketDataProvider;
 use obolargus_core::market_data::types::{
     HistoricalRangeRequest, LatestBarRequest, TickerLookupRequest, TypedIdentifier,
 };

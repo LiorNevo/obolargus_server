@@ -273,7 +273,7 @@ async fn conversation_routes_cover_crud_and_validation() {
     let (status, status_body) = get(&app, "/api/morpheus/status").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(status_body["enabled"], true);
-    assert_eq!(status_body["catalog"]["tool_count"], 6);
+    assert_eq!(status_body["catalog"]["tool_count"], 3);
 
     let (status, _) = call(
         &app,
@@ -575,6 +575,7 @@ async fn seed_approval(
         tool.id,
         &format!("context-{suffix}"),
         expires_in_seconds,
+        10,
     )
     .await
     .expect("approval");
@@ -598,6 +599,7 @@ async fn seed_approval(
         blocker.id,
         &format!("blocker-context-{suffix}"),
         300,
+        10,
     )
     .await
     .expect("blocker approval");

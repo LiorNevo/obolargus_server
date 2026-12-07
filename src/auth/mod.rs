@@ -476,6 +476,8 @@ pub fn is_public_request(method: &Method, path: &str) -> bool {
     if method == Method::OPTIONS {
         return true;
     }
+    // `/health` is the server route; `/api/health` stays public for
+    // deployments that forward the full gateway path without stripping it.
     if method == Method::GET && (path == "/health" || path == "/api/health") {
         return true;
     }

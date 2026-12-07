@@ -59,13 +59,16 @@ pub async fn get_schema() -> Response {
             schema.canonical_json().to_string(),
         )
             .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            axum::Json(SchemaErrorBody {
-                error: "infrastructure",
-                message: error.to_string(),
-            }),
-        )
-            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "system schema export failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(SchemaErrorBody {
+                    error: "infrastructure",
+                    message: "The system schema could not be generated.".to_string(),
+                }),
+            )
+                .into_response()
+        }
     }
 }

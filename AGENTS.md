@@ -2,7 +2,7 @@
 
 Operational rules for contributors and AI agents working in this crate.
 
-## Conventions (from `.specify/memory/constitution.md`)
+## Conventions (from `../.specify/memory/constitution.md`)
 
 - No `unsafe`, no `unwrap`, no `panic` in production code — use `Result`.
 - All configuration MUST flow through the env-config mechanism
@@ -13,9 +13,9 @@ Operational rules for contributors and AI agents working in this crate.
 
 ## Contract rules
 
-- Endpoints must honor `contracts/health-check.md` (failed DB ping still
+- Endpoints must honor `../specs/001-boilerplate-submodules/contracts/health-check.md` (failed DB ping still
   returns HTTP 200 with `database: "unavailable"`).
-- Config behavior must honor `contracts/config-contract.md` (`AUTH_ENABLED`
+- Config behavior must honor `../specs/001-boilerplate-submodules/contracts/config-contract.md` (`AUTH_ENABLED`
   without `JWT_SECRET` fails fast).
 - Wire behavior is covered by integration tests; keep the boot test green.
 - `GET /api/domain/schema` serves the canonical system data-dictionary

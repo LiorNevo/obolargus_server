@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use obolargus_core::market_data::error::MarketDataProviderError;
+use obolargus_core::market_data::provider::MarketDataProvider;
 use obolargus_core::market_data::registry::DataSourceRegistry;
-use obolargus_core::market_data::trait_::MarketDataProvider;
 use obolargus_core::market_data::types::{
     HistoricalRange, HistoricalRangeRequest, LatestBar, LatestBarRequest, TickerLookupHit,
     TickerLookupRequest, TickerLookupResult,

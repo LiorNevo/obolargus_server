@@ -17,24 +17,7 @@ use obolargus_core::bx_wealth::BxWealthError;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// Standard BX Wealth error body.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ApiErrorBody {
-    /// Error details.
-    pub error: ApiErrorDetail,
-}
-
-/// One BX Wealth error.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ApiErrorDetail {
-    /// Stable machine-readable code.
-    pub code: String,
-    /// Human-readable message.
-    pub message: String,
-}
-
-/// Result alias for BX Wealth handlers.
-pub type BxApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+pub use crate::routes::{ApiError as ApiErrorDetail, ErrorEnvelope as ApiErrorBody};
 
 /// Build an error response.
 pub fn api_error(
@@ -48,6 +31,7 @@ pub fn api_error(
             error: ApiErrorDetail {
                 code: code.to_string(),
                 message: message.into(),
+                details: None,
             },
         }),
     )
@@ -57,11 +41,14 @@ pub fn api_error(
 pub fn map_bx_error(error: BxWealthError) -> (StatusCode, Json<ApiErrorBody>) {
     let message = error.to_string();
     match error {
-        BxWealthError::CorpusUnavailable(_) => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "corpus_unavailable",
-            message,
-        ),
+        BxWealthError::CorpusUnavailable(_) => {
+            tracing::warn!(error = %error, "BX Wealth corpus unavailable");
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "corpus_unavailable",
+                "The BX Wealth corpus is not available.",
+            )
+        }
         BxWealthError::UnreadableDocument { .. }
         | BxWealthError::AmbiguousDocument { .. }
         | BxWealthError::UnknownFund(_)
@@ -93,11 +80,14 @@ pub fn map_bx_error(error: BxWealthError) -> (StatusCode, Json<ApiErrorBody>) {
         BxWealthError::OwnerDenied(_) => api_error(StatusCode::FORBIDDEN, "forbidden", message),
         BxWealthError::NotFound(_) => api_error(StatusCode::NOT_FOUND, "not_found", message),
         BxWealthError::Conflict(_) => api_error(StatusCode::CONFLICT, "conflict", message),
-        BxWealthError::StorageFailure(_) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage_failure",
-            message,
-        ),
+        BxWealthError::StorageFailure(_) => {
+            tracing::error!(error = %error, "BX Wealth storage failure");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_failure",
+                "The BX Wealth request could not be completed.",
+            )
+        }
     }
 }
 

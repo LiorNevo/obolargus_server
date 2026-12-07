@@ -704,11 +704,8 @@ async fn register_range_group(
 
 fn internal_error(error: MarketDataProviderError) -> LoadApiError {
     tracing::error!(%error, "load request failed");
-    let status = match &error {
-        MarketDataProviderError::NotFound(_) => StatusCode::NOT_FOUND,
-        other => typed_error_to_http(other).0,
-    };
-    LoadApiError::new(status, "storage_failure", error.to_string())
+    let (status, message) = typed_error_to_http(&error);
+    LoadApiError::new(status, "storage_failure", message)
 }
 
 /// Finalizes a registered group from its persisted dates.
@@ -1147,14 +1144,43 @@ pub async fn history_load(
 /// Implements the error surface of FR-005 for the HTTP layer.
 pub fn typed_error_to_http(e: &MarketDataProviderError) -> (StatusCode, String) {
     use MarketDataProviderError::*;
-    let status = match e {
-        NotFound(_) | InvalidInput(_) | Unsupported(_) => StatusCode::BAD_REQUEST,
-        Unauthorized(_) => StatusCode::UNAUTHORIZED,
-        Validation(_) => StatusCode::BAD_REQUEST,
-        Transient(_) | RateLimited { .. } | Infrastructure(_) => StatusCode::BAD_GATEWAY,
+    match e {
+        NotFound(_) | InvalidInput(_) | Unsupported(_) | Validation(_) => {
+            (StatusCode::BAD_REQUEST, format!("{e}"))
+        }
+        Unauthorized(_) => {
+            tracing::error!(error = %e, "market-data provider rejected credentials");
+            (
+                StatusCode::BAD_GATEWAY,
+                "The market-data provider rejected the server credentials.".to_string(),
+            )
+        }
+        RateLimited { .. } => {
+            tracing::warn!(error = %e, "market-data provider rate limited");
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "The market-data provider is rate limiting requests; retry later.".to_string(),
+            )
+        }
+        Transient(_) => {
+            tracing::warn!(error = %e, "market-data provider transient failure");
+            (
+                StatusCode::BAD_GATEWAY,
+                "The market-data provider is temporarily unavailable.".to_string(),
+            )
+        }
+        Infrastructure(_) => {
+            tracing::error!(error = %e, "market-data infrastructure failure");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The market-data request could not be completed.".to_string(),
+            )
+        }
         // The error enum is `#[non_exhaustive]`; unknown future variants
         // map to 500 rather than silently becoming a 4xx.
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (status, format!("{e}"))
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unexpected server error".to_string(),
+        ),
+    }
 }

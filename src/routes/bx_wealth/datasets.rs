@@ -13,7 +13,7 @@ use crate::auth::AuthUser;
 use crate::bx_wealth::owner::require_primary_owner;
 use crate::routes::bx_wealth::{ApiErrorBody, Pagination, api_error, map_bx_error};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<ApiErrorBody>)> {
     state.pool.as_ref().ok_or_else(|| {

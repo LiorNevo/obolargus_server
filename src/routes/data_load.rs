@@ -26,24 +26,8 @@ use obolargus_core::market_data::source_state::{SourceStateChangeResult, set_sou
 
 use crate::AppState;
 use crate::auth::AuthUser;
-
-/// JSON error envelope for the `/api/data-load/*` surface.
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ApiErrorBody {
-    /// Error details.
-    pub error: ApiErrorDetail,
-}
-
-/// One error code/message pair.
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ApiErrorDetail {
-    /// Stable machine-readable code.
-    pub code: String,
-    /// Operator-facing message.
-    pub message: String,
-}
-
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
+pub use crate::routes::{ApiError as ApiErrorDetail, ErrorEnvelope as ApiErrorBody};
 
 fn api_error(
     status: StatusCode,
@@ -56,6 +40,7 @@ fn api_error(
             error: ApiErrorDetail {
                 code: code.to_string(),
                 message: message.into(),
+                details: None,
             },
         }),
     )
@@ -70,20 +55,42 @@ fn map_error(error: MarketDataProviderError) -> (StatusCode, Json<ApiErrorBody>)
         | MarketDataProviderError::InvalidInput(message) => {
             api_error(StatusCode::BAD_REQUEST, "validation_error", message)
         }
-        MarketDataProviderError::Unauthorized(message) => {
-            api_error(StatusCode::UNAUTHORIZED, "unauthorized", message)
-        }
-        MarketDataProviderError::Transient(message)
-        | MarketDataProviderError::Infrastructure(message) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage_failure",
-            message,
-        ),
-        MarketDataProviderError::RateLimited { msg, .. } => {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_failure", msg)
-        }
         MarketDataProviderError::Unsupported(message) => {
             api_error(StatusCode::BAD_REQUEST, "validation_error", message)
+        }
+        // The browser did not fail authentication; the server's upstream
+        // credentials did. Report a bad gateway, not 401.
+        MarketDataProviderError::Unauthorized(message) => {
+            tracing::error!(error = %message, "market-data provider rejected credentials");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unauthorized",
+                "The market-data provider rejected the server credentials.",
+            )
+        }
+        MarketDataProviderError::RateLimited { msg, .. } => {
+            tracing::warn!(error = %msg, "market-data provider rate limited");
+            api_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "The market-data provider is rate limiting requests; retry later.",
+            )
+        }
+        MarketDataProviderError::Transient(message) => {
+            tracing::warn!(error = %message, "market-data provider transient failure");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unavailable",
+                "The market-data provider is temporarily unavailable.",
+            )
+        }
+        MarketDataProviderError::Infrastructure(message) => {
+            tracing::error!(error = %message, "market-data infrastructure failure");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_failure",
+                "The load request could not be completed.",
+            )
         }
         _ => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -672,13 +679,13 @@ mod tests {
             ),
             (
                 MarketDataProviderError::Unauthorized("denied".into()),
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
+                StatusCode::BAD_GATEWAY,
+                "upstream_unauthorized",
             ),
             (
                 MarketDataProviderError::Transient("down".into()),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_failure",
+                StatusCode::BAD_GATEWAY,
+                "upstream_unavailable",
             ),
             (
                 MarketDataProviderError::Infrastructure("down".into()),
@@ -690,8 +697,8 @@ mod tests {
                     msg: "budget".into(),
                     retry_after: None,
                 },
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_failure",
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
             ),
             (
                 MarketDataProviderError::Unsupported("no".into()),

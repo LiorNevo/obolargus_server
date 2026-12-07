@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio::sync::Semaphore;
@@ -13,6 +14,7 @@ use obolargus_core::morpheus::error::MorpheusError;
 use obolargus_core::morpheus::surfaces::{SurfaceCatalog, SurfaceLimits};
 use obolargus_core::morpheus::tools::ToolCatalog;
 
+use crate::auth::rate_limit::RateLimiter;
 use crate::config::AppConfig;
 use crate::morpheus::provider::OmniRouteClient;
 
@@ -47,6 +49,8 @@ pub struct MorpheusState {
     pub health: Mutex<Option<HealthSnapshot>>,
     /// Provider client.
     pub provider: OmniRouteClient,
+    /// Per-actor message send limiter.
+    pub send_limiter: RateLimiter,
 }
 
 impl MorpheusState {
@@ -78,6 +82,10 @@ impl MorpheusState {
             recent_compactions: Arc::new(Mutex::new(HashMap::new())),
             sse_streams: AtomicU32::new(0),
             health: Mutex::new(None),
+            send_limiter: RateLimiter::new(
+                config.morpheus_send_rate_limit_per_minute,
+                Duration::from_secs(60),
+            ),
             provider: OmniRouteClient::new(config)?,
         })
     }
@@ -200,8 +208,8 @@ mod tests {
 
     #[test]
     fn catalog_builds_all_empty_and_selected() {
-        assert_eq!(build_catalog("all").expect("all").specs().len(), 6);
-        assert_eq!(build_catalog("  ").expect("empty").specs().len(), 6);
+        assert_eq!(build_catalog("all").expect("all").specs().len(), 3);
+        assert_eq!(build_catalog("  ").expect("empty").specs().len(), 3);
         assert_eq!(
             build_catalog("assets.search,market_data.lookup")
                 .expect("selected")

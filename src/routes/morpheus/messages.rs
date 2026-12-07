@@ -117,6 +117,17 @@ pub async fn send_message(
     let pool = require_pool(&state)?;
     let owner = &auth.owner_id;
 
+    if let Some(retry_after) = state.morpheus.send_limiter.check_and_record(owner) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            format!(
+                "Too many messages; retry in {} seconds.",
+                retry_after.as_secs().max(1)
+            ),
+        ));
+    }
+
     let content = body.content.trim();
     if content.is_empty() {
         return Err(MorpheusError::validation("A message is required.").into());

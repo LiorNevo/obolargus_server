@@ -19,21 +19,19 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::imports_state::{ImportRuntime, current_watched_folder, watched_folder};
+use crate::routes::ErrorEnvelope;
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<Value>)>;
+use crate::routes::ApiResult;
 
 fn api_error(
     status: StatusCode,
     code: &str,
     message: impl Into<String>,
-) -> (StatusCode, Json<Value>) {
-    (
-        status,
-        Json(json!({ "error": { "code": code, "message": message.into() } })),
-    )
+) -> (StatusCode, Json<ErrorEnvelope>) {
+    (status, Json(ErrorEnvelope::new(code, message)))
 }
 
-fn map_error(error: ImportError) -> (StatusCode, Json<Value>) {
+fn map_error(error: ImportError) -> (StatusCode, Json<ErrorEnvelope>) {
     let message = error.to_string();
     match error {
         ImportError::NotFound(_) => api_error(StatusCode::NOT_FOUND, "not_found", message),
@@ -63,7 +61,7 @@ fn map_error(error: ImportError) -> (StatusCode, Json<Value>) {
     }
 }
 
-fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<Value>)> {
+fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<ErrorEnvelope>)> {
     state.pool.as_ref().ok_or_else(|| {
         api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -466,7 +464,7 @@ pub async fn content(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Path((_session_id, file_id)): Path<(Uuid, Uuid)>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<ErrorEnvelope>)> {
     let pool = require_pool(&state)?;
     let runtime = ImportRuntime::from_config(&state.config);
     let bytes = read_upload(pool, &runtime.storage, &auth.owner_id, file_id)

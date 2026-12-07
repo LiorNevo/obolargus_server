@@ -32,7 +32,7 @@ async fn stopping_after_the_first_date_reports_cancelled_and_keeps_requested_cou
         return;
     };
     let asset_id = seed_asset(&pool, "TICKER", "SLOW034").await;
-    let provider: Arc<dyn obolargus_core::market_data::trait_::MarketDataProvider + Send + Sync> =
+    let provider: Arc<dyn obolargus_core::market_data::provider::MarketDataProvider + Send + Sync> =
         Arc::new(SlowProvider {
             delay: Duration::from_millis(200),
         });

@@ -125,7 +125,7 @@ pub struct BxWealthStatusResponse {
     pub counts: StatusCounts,
 }
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
 
 /// `GET /api/bx-wealth/status`
 #[utoipa::path(

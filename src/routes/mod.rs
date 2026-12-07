@@ -17,18 +17,18 @@ pub mod temporal;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Standard error envelope used by auth and data-load responses.
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+/// Standard error envelope used by every API surface.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ErrorEnvelope {
     /// Error payload.
     pub error: ApiError,
 }
 
 /// One API error.
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ApiError {
     /// Stable machine-readable code.
     pub code: String,
@@ -40,15 +40,31 @@ pub struct ApiError {
     pub details: Option<Value>,
 }
 
+/// Feature-module alias for the shared envelope.
+pub type ApiErrorBody = ErrorEnvelope;
+
+/// Feature-module alias for the shared error payload.
+pub type ApiErrorDetail = ApiError;
+
+/// Canonical handler result alias for routes that return the shared envelope.
+pub type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ErrorEnvelope>)>;
+
+impl ApiError {
+    /// Builds an error payload without details.
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+}
+
 impl ErrorEnvelope {
     /// Builds an envelope without details.
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            error: ApiError {
-                code: code.into(),
-                message: message.into(),
-                details: None,
-            },
+            error: ApiError::new(code, message),
         }
     }
 
@@ -81,5 +97,50 @@ impl ErrorEnvelope {
             "limit": limit,
             "actual": actual,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[test]
+    fn envelope_builders_carry_code_message_and_details() {
+        let plain = ErrorEnvelope::new("not_found", "missing");
+        assert_eq!(plain.error.code, "not_found");
+        assert_eq!(plain.error.message, "missing");
+        assert!(plain.error.details.is_none());
+
+        let detailed = plain.with_details(json!({ "id": 7 }));
+        assert_eq!(detailed.error.details.as_ref().expect("details")["id"], 7);
+
+        assert_eq!(
+            ErrorEnvelope::validation("bad").error.code,
+            "validation_error"
+        );
+        let limit = ErrorEnvelope::limit("limit", 10, 11, "too many");
+        assert_eq!(limit.error.code, "limit_exceeded");
+        assert_eq!(limit.error.details.as_ref().expect("details")["actual"], 11);
+    }
+
+    #[tokio::test]
+    async fn response_sets_retry_after_and_serializes_the_envelope() {
+        let response = ErrorEnvelope::new("rate_limited", "wait")
+            .response(StatusCode::TOO_MANY_REQUESTS, Some(7));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .expect("retry-after"),
+            "7"
+        );
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let value: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(value["error"]["code"], "rate_limited");
+        assert_eq!(value["error"]["message"], "wait");
     }
 }

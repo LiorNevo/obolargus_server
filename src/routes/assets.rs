@@ -98,16 +98,35 @@ fn domain_error_response(error: &DomainError) -> Response {
         DomainError::Validation(message) => {
             error_response(StatusCode::BAD_REQUEST, "invalid_query", message)
         }
-        DomainError::Infrastructure(_) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "infrastructure",
-            "The asset search could not be completed.",
-        ),
-        _ => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "infrastructure",
+        DomainError::NotFound { .. } => {
+            error_response(StatusCode::NOT_FOUND, "not_found", error.to_string())
+        }
+        DomainError::InvariantViolation { .. }
+        | DomainError::Immutable { .. }
+        | DomainError::CannotDelete { .. } => {
+            error_response(StatusCode::CONFLICT, "conflict", error.to_string())
+        }
+        DomainError::UnsupportedEventType { .. } => error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_event_type",
             error.to_string(),
         ),
+        DomainError::Infrastructure(_) => {
+            tracing::error!(error = %error, "asset search infrastructure failure");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "The asset search could not be completed.",
+            )
+        }
+        _ => {
+            tracing::error!(error = %error, "asset search failed");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "The asset search could not be completed.",
+            )
+        }
     }
 }
 
@@ -195,6 +214,6 @@ mod tests {
         assert_eq!(infrastructure.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
         let other = domain_error_response(&DomainError::not_found("Asset", "id"));
-        assert_eq!(other.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
     }
 }

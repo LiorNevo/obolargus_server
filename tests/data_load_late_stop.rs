@@ -21,7 +21,7 @@ async fn a_late_stop_during_the_last_date_ends_complete() {
         return;
     };
     let asset_id = seed_asset(&pool, "TICKER", "LATE034").await;
-    let provider: Arc<dyn obolargus_core::market_data::trait_::MarketDataProvider + Send + Sync> =
+    let provider: Arc<dyn obolargus_core::market_data::provider::MarketDataProvider + Send + Sync> =
         Arc::new(SlowProvider {
             delay: Duration::from_millis(400),
         });

@@ -435,6 +435,7 @@ async fn handle_tool_calls(
     let existing = persistence::list_tool_calls(pool, turn.id).await?;
     let mut count = existing.len() as u32;
     let mut surface_seq = 0_u32;
+    let mut ui_actions = 0_u32;
     let mut surface_rendered = false;
 
     for tool in tools.iter().filter(|tool| !tool.name.is_empty()) {
@@ -488,6 +489,15 @@ async fn handle_tool_calls(
             continue;
         }
         if surface_tools::classify(&tool_id).is_some() {
+            ui_actions += 1;
+            if ui_actions > state.config.morpheus_max_ui_actions_per_turn {
+                tracing::warn!(
+                    turn_id = %turn.id,
+                    limit = state.config.morpheus_max_ui_actions_per_turn,
+                    "morpheus UI action cap reached; dropping the action"
+                );
+                continue;
+            }
             let provider_call_id = if tool.provider_id.is_empty() {
                 surface_seq += 1;
                 format!("surface_{surface_seq}")
@@ -555,7 +565,20 @@ async fn handle_tool_calls(
             continue;
         }
 
-        let spec = spec.expect("validated spec");
+        let Some(spec) = spec else {
+            persistence::finish_tool_call(
+                pool,
+                record.id,
+                ToolCallStatus::Failed.as_str(),
+                None,
+                false,
+                Some(ErrorCode::ToolFailed.as_str()),
+                Some("unknown tool"),
+            )
+            .await?;
+            state.morpheus.set_health(true, None);
+            continue;
+        };
         let spec_hash = spec.spec_hash();
         let context_hash = approval_context_hash(&tool_id, &hash_json(&arguments));
         let approval = persistence::create_approval(
@@ -565,6 +588,7 @@ async fn handle_tool_calls(
             record.id,
             &context_hash,
             state.config.morpheus_approval_timeout_seconds,
+            state.config.morpheus_max_pending_approvals,
         )
         .await?;
         persistence::set_tool_call_approval(pool, record.id, approval.id).await?;

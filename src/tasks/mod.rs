@@ -309,7 +309,7 @@ pub fn build_registry_from_config(
     config: &MarketDataConfig,
 ) -> Result<Arc<DataSourceRegistry>, MarketDataProviderError> {
     let mut providers: Vec<
-        Arc<dyn obolargus_core::market_data::trait_::MarketDataProvider + Send + Sync>,
+        Arc<dyn obolargus_core::market_data::provider::MarketDataProvider + Send + Sync>,
     > = Vec::with_capacity(config.sources.len());
     for source in &config.sources {
         let provider = build_provider_from_config(source)?;
@@ -337,7 +337,7 @@ pub async fn build_registry_and_persist(
     warn_if_scheduled_tasks_disabled(config.run_scheduled_tasks);
 
     let mut providers: Vec<
-        Arc<dyn obolargus_core::market_data::trait_::MarketDataProvider + Send + Sync>,
+        Arc<dyn obolargus_core::market_data::provider::MarketDataProvider + Send + Sync>,
     > = Vec::with_capacity(config.sources.len());
     let mut persisted_states: Vec<(String, bool)> = Vec::with_capacity(config.sources.len());
 

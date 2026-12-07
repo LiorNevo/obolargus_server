@@ -209,7 +209,7 @@ struct RangeSource {
 }
 
 #[async_trait::async_trait]
-impl obolargus_core::market_data::trait_::MarketDataProvider for RangeSource {
+impl obolargus_core::market_data::provider::MarketDataProvider for RangeSource {
     fn source_id(&self) -> &str {
         &self.source_id
     }

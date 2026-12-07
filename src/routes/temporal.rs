@@ -225,21 +225,7 @@ pub async fn list_fact_types(State(state): State<AppState>) -> Response {
     Json(FactTypesResponse { fact_types }).into_response()
 }
 
-/// The single error envelope from the contract.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct ErrorEnvelope {
-    /// The wrapped error.
-    pub error: ErrorBody,
-}
-
-/// The error code and human message.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct ErrorBody {
-    /// Stable machine code (e.g. `no_value`).
-    pub code: String,
-    /// Human-readable message.
-    pub message: String,
-}
+pub use crate::routes::{ApiError as ErrorBody, ErrorEnvelope};
 
 /// Maps a [`TemporalError`] onto the contract's status and code.
 pub fn error_response(error: &TemporalError) -> Response {
@@ -265,12 +251,19 @@ pub fn error_response(error: &TemporalError) -> Response {
         TemporalError::Infrastructure(_) => (StatusCode::INTERNAL_SERVER_ERROR, "infrastructure"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "infrastructure"),
     };
+    let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
+        tracing::error!(error = %error, "temporal request failed");
+        "The temporal request could not be completed.".to_string()
+    } else {
+        error.to_string()
+    };
     (
         status,
         Json(ErrorEnvelope {
             error: ErrorBody {
                 code: code.to_string(),
-                message: error.to_string(),
+                message,
+                details: None,
             },
         }),
     )
@@ -598,6 +591,7 @@ fn series_error(status: StatusCode, code: &str, message: impl Into<String>) -> R
             error: ErrorBody {
                 code: code.to_string(),
                 message: message.into(),
+                details: None,
             },
         }),
     )
@@ -819,7 +813,12 @@ mod tests {
             let body: serde_json::Value =
                 serde_json::from_slice(&bytes).expect("the envelope is JSON");
             assert_eq!(body["error"]["code"], code);
-            assert_eq!(body["error"]["message"], error.to_string());
+            let expected = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                "The temporal request could not be completed.".to_string()
+            } else {
+                error.to_string()
+            };
+            assert_eq!(body["error"]["message"].as_str(), Some(expected.as_str()));
         }
     }
 }

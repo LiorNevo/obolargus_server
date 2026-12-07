@@ -16,8 +16,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use obolargus_core::market_data::error::MarketDataProviderError;
+use obolargus_core::market_data::provider::MarketDataProvider;
 use obolargus_core::market_data::registry::DataSourceRegistry;
-use obolargus_core::market_data::trait_::MarketDataProvider;
 use obolargus_core::market_data::types::{
     HistoricalRange, HistoricalRangeRequest, LatestBar, LatestBarRequest, PriceBar,
     TickerLookupRequest, TickerLookupResult,

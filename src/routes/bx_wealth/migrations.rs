@@ -11,7 +11,7 @@ use crate::auth::AuthUser;
 use crate::bx_wealth::owner::{final_owner_id, require_primary_owner};
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiErrorBody>)>;
+use crate::routes::ApiResult;
 type MigrationRow = (
     Uuid,
     String,

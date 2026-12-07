@@ -264,6 +264,7 @@ async fn snapshot_includes_checkpoints_usage_skills_surfaces_and_approvals() {
         call.id,
         "context-hash",
         300,
+        10,
     )
     .await
     .expect("approval");
