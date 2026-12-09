@@ -181,6 +181,7 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("get", "/api/bx-wealth/documents"),
     ("get", "/api/bx-wealth/documents/{document_id}"),
     ("get", "/api/bx-wealth/documents/{document_id}/content"),
+    ("get", "/api/bx-wealth/documents/{document_id}/preview"),
     ("get", "/api/bx-wealth/migrations"),
     ("get", "/api/bx-wealth/migrations/{migration_set_id}"),
     ("get", "/api/bx-wealth/tax"),

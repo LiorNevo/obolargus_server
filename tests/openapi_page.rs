@@ -145,6 +145,7 @@ async fn openapi_document_is_served_as_json_with_every_registered_path() {
             "/api/bx-wealth/documents",
             "/api/bx-wealth/documents/{document_id}",
             "/api/bx-wealth/documents/{document_id}/content",
+            "/api/bx-wealth/documents/{document_id}/preview",
             "/api/bx-wealth/imports",
             "/api/bx-wealth/imports/{run_id}",
             "/api/bx-wealth/migrations",

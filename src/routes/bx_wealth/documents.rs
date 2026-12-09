@@ -1,12 +1,15 @@
 //! BX Wealth document index and content routes.
 
 use axum::body::Body;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use chrono::NaiveDate;
+use obolargus_core::bx_wealth::extract::spreadsheet::extract_sheet_page_bytes;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -235,4 +238,147 @@ pub async fn content(
         HeaderValue::from_static("nosniff"),
     );
     Ok(response)
+}
+
+/// A spreadsheet sheet's row window for the in-app viewer.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SheetPreview {
+    /// Sheet names in workbook order.
+    pub sheets: Vec<String>,
+    /// Zero-based index of the returned sheet.
+    pub sheet_index: usize,
+    /// Name of the returned sheet.
+    pub name: String,
+    /// Rows in the requested window.
+    pub rows: Vec<Vec<String>>,
+    /// Rows in the sheet.
+    pub total_rows: usize,
+    /// Columns in the sheet.
+    pub total_columns: usize,
+    /// Columns included in a window.
+    pub column_limit: usize,
+    /// Rows omitted before the window.
+    pub offset: usize,
+    /// Maximum rows in a window.
+    pub limit: usize,
+}
+
+/// Paging request for a sheet preview.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct SheetPreviewQuery {
+    /// Zero-based sheet index.
+    pub sheet: Option<u32>,
+    /// Rows to skip.
+    pub offset: Option<u32>,
+    /// Rows per window, 1-500.
+    pub limit: Option<u32>,
+}
+
+// shortcut: only the requested sheet is parsed; wide sheets stay capped.
+const PREVIEW_MAX_ROWS: u32 = 500;
+const PREVIEW_MAX_COLUMNS: usize = 100;
+
+impl SheetPreviewQuery {
+    fn sheet(&self) -> usize {
+        self.sheet.unwrap_or(0) as usize
+    }
+
+    fn offset(&self) -> usize {
+        self.offset.unwrap_or(0) as usize
+    }
+
+    fn limit(&self) -> usize {
+        self.limit
+            .unwrap_or(PREVIEW_MAX_ROWS)
+            .clamp(1, PREVIEW_MAX_ROWS) as usize
+    }
+}
+
+/// `GET /api/bx-wealth/documents/{document_id}/preview`
+#[utoipa::path(
+    get,
+    path = "/api/bx-wealth/documents/{document_id}/preview",
+    tag = "bx-wealth",
+    summary = "Preview one sheet of a spreadsheet document",
+    params(
+        ("document_id" = Uuid, Path, description = "Document id"),
+        ("sheet" = Option<u32>, Query, description = "Zero-based sheet index"),
+        ("offset" = Option<u32>, Query, description = "Rows to skip"),
+        ("limit" = Option<u32>, Query, description = "Rows per window, 1-500")
+    ),
+    responses(
+        (status = 200, description = "OK", body = SheetPreview),
+        (status = 400, description = "Not a readable spreadsheet", body = ApiErrorBody),
+        (status = 404, description = "Not found", body = ApiErrorBody)
+    )
+)]
+pub async fn preview(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path(document_id): Path<Uuid>,
+    Query(query): Query<SheetPreviewQuery>,
+) -> ApiResult<SheetPreview> {
+    let pool = require_pool(&state)?;
+    require_primary_owner(&state, &auth).map_err(map_bx_error)?;
+    let row = sqlx::query_as::<_, (String, Vec<u8>)>(
+        r#"SELECT d.canonical_filename, c.content
+           FROM bx_documents d
+           JOIN bx_document_content c ON c.document_id = d.id
+           WHERE d.id = $1 AND d.owner_id = $2"#,
+    )
+    .bind(document_id)
+    .bind(final_owner_id(&state, &auth))
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| map_bx_error(error.into()))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found", "document not found"))?;
+    let page = extract_sheet_page_bytes(
+        &row.0,
+        &row.1,
+        query.sheet(),
+        query.offset(),
+        query.limit(),
+        PREVIEW_MAX_COLUMNS,
+    )
+    .map_err(map_bx_error)?;
+    Ok(axum::Json(SheetPreview {
+        sheets: page.sheets,
+        sheet_index: page.index,
+        name: page.name,
+        rows: page.rows,
+        total_rows: page.total_rows,
+        total_columns: page.total_columns,
+        column_limit: PREVIEW_MAX_COLUMNS,
+        offset: query.offset(),
+        limit: query.limit(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_query_defaults_and_clamps() {
+        let default = SheetPreviewQuery::default();
+        assert_eq!(default.sheet(), 0);
+        assert_eq!(default.offset(), 0);
+        assert_eq!(default.limit(), PREVIEW_MAX_ROWS as usize);
+
+        let high = SheetPreviewQuery {
+            sheet: Some(3),
+            offset: Some(7),
+            limit: Some(9_999),
+        };
+        assert_eq!(high.sheet(), 3);
+        assert_eq!(high.offset(), 7);
+        assert_eq!(high.limit(), PREVIEW_MAX_ROWS as usize);
+
+        let zero = SheetPreviewQuery {
+            sheet: None,
+            offset: None,
+            limit: Some(0),
+        };
+        assert_eq!(zero.limit(), 1);
+    }
 }

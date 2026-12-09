@@ -235,6 +235,7 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::bx_wealth::documents::list))
         .routes(routes!(routes::bx_wealth::documents::detail))
         .routes(routes!(routes::bx_wealth::documents::content))
+        .routes(routes!(routes::bx_wealth::documents::preview))
         .routes(routes!(routes::bx_wealth::migrations::list))
         .routes(routes!(routes::bx_wealth::migrations::detail))
         .routes(routes!(routes::bx_wealth::tax::list))

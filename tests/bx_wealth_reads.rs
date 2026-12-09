@@ -566,6 +566,88 @@ async fn documents_tax_and_migrations_are_readable() {
 }
 
 #[tokio::test]
+async fn spreadsheet_documents_preview_as_sheets() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let fixture = seed(&pool).await;
+    let bytes: &[u8] = include_bytes!("../../obolargus_core/tests/fixtures/bx_wealth/sample.xlsx");
+    sqlx::query("UPDATE bx_document_content SET content = $1, sha256 = $2 WHERE document_id = $3")
+        .bind(bytes)
+        .bind(obolargus_core::bx_wealth::migrations::package::sha256_hex(
+            bytes,
+        ))
+        .bind(fixture.document)
+        .execute(&pool)
+        .await
+        .expect("xlsx content");
+    let (state, token, _actor) = harness(pool.clone());
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/documents/{}/preview", fixture.document),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["sheets"][0], "Sheet1");
+    assert_eq!(body["sheet_index"], 0);
+    assert_eq!(body["name"], "Sheet1");
+    assert_eq!(body["rows"][1][0], "BREP X");
+    assert_eq!(body["offset"], 0);
+    assert_eq!(body["limit"], 500);
+    assert_eq!(body["column_limit"], 100);
+    assert!(body["total_rows"].as_u64().unwrap_or(0) >= 2);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!(
+            "/api/bx-wealth/documents/{}/preview?offset=1&limit=1",
+            fixture.document
+        ),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(body["rows"][0][0], "BREP X");
+    assert_eq!(body["limit"], 1);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!(
+            "/api/bx-wealth/documents/{}/preview?sheet=9",
+            fixture.document
+        ),
+        None,
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::BAD_REQUEST);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/documents/00000000-0000-0000-0000-000000000000/preview",
+        None,
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::NOT_FOUND);
+
+    cleanup(&pool, &fixture).await;
+}
+
+#[tokio::test]
 async fn non_primary_owner_is_forbidden() {
     let Some(pool) = migrated_pool().await else {
         return;
