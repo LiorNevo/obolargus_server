@@ -242,27 +242,9 @@ mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
     use serde_json::json;
-    use sqlx::postgres::PgPoolOptions;
     use uuid::Uuid;
 
     use crate::config::AppConfig;
-
-    async fn test_pool() -> Option<sqlx::PgPool> {
-        let url = std::env::var("TEST_DATABASE_URL")
-            .ok()
-            .or_else(|| std::env::var("DATABASE_URL").ok())?;
-        let pool = PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&url)
-            .await
-            .ok()?;
-        sqlx::migrate!("../obolargus_core/migrations")
-            .run(&pool)
-            .await
-            .ok()?;
-        obolargus_core::common::cleanup(&pool).await;
-        Some(pool)
-    }
 
     async fn make_flow(pool: &sqlx::PgPool, owner: &str) -> (Uuid, Uuid) {
         let document = json!({
@@ -337,7 +319,7 @@ mod tests {
 
     #[tokio::test]
     async fn scheduler_paths_cover_missed_overlap_limits_and_ticks() {
-        let Some(pool) = test_pool().await else {
+        let Some((pool, _guard)) = obolargus_core::common::tx_pool().await else {
             return;
         };
         let state = AppState::new(AppConfig::default(), Some(pool.clone())).expect("app state");
