@@ -7,7 +7,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use obolargus_core::imports::commit::{commit_session, discard_session};
 use obolargus_core::imports::error::ImportError;
-use obolargus_core::imports::review::{decide_document, decide_record, preview, save_mapping};
+use obolargus_core::imports::review::{
+    approve_all_records, decide_document, decide_record, preview, save_mapping,
+};
 use obolargus_core::imports::session::{
     create_session, get_session, list_sessions, process_session, scan_watched_folder,
 };
@@ -341,9 +343,13 @@ pub async fn get_preview(
 #[derive(Debug, Deserialize)]
 pub struct DecisionRequest {
     pub subject_type: String,
-    pub subject_id: Uuid,
+    #[serde(default)]
+    pub subject_id: Option<Uuid>,
     pub decision: String,
     pub reason: String,
+    /// Approve every staged record in the session.
+    #[serde(default)]
+    pub all: bool,
 }
 
 /// `POST /api/imports/{session_id}/decisions`
@@ -355,12 +361,32 @@ pub async fn decide(
     Json(request): Json<DecisionRequest>,
 ) -> ApiResult<Value> {
     let pool = require_pool(&state)?;
+    if request.all {
+        if request.subject_type != "record" || request.decision != "approve" {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+                "bulk decisions support record approval only",
+            ));
+        }
+        let approved = approve_all_records(pool, &auth.owner_id, session_id, &request.reason)
+            .await
+            .map_err(map_error)?;
+        return Ok(Json(json!({ "status": "recorded", "approved": approved })));
+    }
+    let Some(subject_id) = request.subject_id else {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "validation_error",
+            "subject_id is required",
+        ));
+    };
     match request.subject_type.as_str() {
         "record" => decide_record(
             pool,
             &auth.owner_id,
             session_id,
-            request.subject_id,
+            subject_id,
             &request.decision,
             &request.reason,
         )
@@ -370,7 +396,7 @@ pub async fn decide(
             pool,
             &auth.owner_id,
             session_id,
-            request.subject_id,
+            subject_id,
             &request.decision,
             &request.reason,
         )

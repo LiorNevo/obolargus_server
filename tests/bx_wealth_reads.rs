@@ -34,6 +34,55 @@ async fn reset_bx(pool: &PgPool) {
     .await
     .expect("truncate BX records");
     sqlx::query(
+        "DELETE FROM fact_text_values WHERE fact_id IN (
+             SELECT id FROM temporal_facts
+             WHERE portfolio_id IN (SELECT portfolio_id FROM bx_wealth_portfolios)
+                OR asset_id IN (SELECT asset_id FROM bx_wealth_assets))",
+    )
+    .execute(pool)
+    .await
+    .expect("delete BX text fact values");
+    sqlx::query(
+        "DELETE FROM fact_decimal_values WHERE fact_id IN (
+             SELECT id FROM temporal_facts
+             WHERE portfolio_id IN (SELECT portfolio_id FROM bx_wealth_portfolios)
+                OR asset_id IN (SELECT asset_id FROM bx_wealth_assets))",
+    )
+    .execute(pool)
+    .await
+    .expect("delete BX decimal fact values");
+    sqlx::query(
+        "DELETE FROM position_history
+         WHERE portfolio_id IN (SELECT portfolio_id FROM bx_wealth_portfolios)
+            OR asset_id IN (SELECT asset_id FROM bx_wealth_assets)",
+    )
+    .execute(pool)
+    .await
+    .expect("delete BX position history");
+    sqlx::query(
+        "DELETE FROM positions
+         WHERE portfolio_id IN (SELECT portfolio_id FROM bx_wealth_portfolios)
+            OR asset_id IN (SELECT asset_id FROM bx_wealth_assets)",
+    )
+    .execute(pool)
+    .await
+    .expect("delete BX positions");
+    sqlx::query(
+        "DELETE FROM temporal_facts
+         WHERE portfolio_id IN (SELECT portfolio_id FROM bx_wealth_portfolios)
+            OR asset_id IN (SELECT asset_id FROM bx_wealth_assets)",
+    )
+    .execute(pool)
+    .await
+    .expect("delete BX temporal facts");
+    sqlx::query(
+        "UPDATE portfolios SET parent_id = NULL
+         WHERE id IN (SELECT portfolio_id FROM bx_wealth_portfolios)",
+    )
+    .execute(pool)
+    .await
+    .expect("detach BX portfolios");
+    sqlx::query(
         "DELETE FROM portfolios WHERE id IN (SELECT portfolio_id FROM bx_wealth_portfolios)",
     )
     .execute(pool)
@@ -70,6 +119,7 @@ struct Fixture {
     strategy: Uuid,
     fund_portfolio: Uuid,
     bx_units: Uuid,
+    bx_asset: Uuid,
     document: Uuid,
     valuation: Uuid,
     bx_snapshot: Uuid,
@@ -84,6 +134,7 @@ async fn seed(pool: &PgPool) -> Fixture {
     let strategy = Uuid::new_v4();
     let fund_portfolio = Uuid::new_v4();
     let bx_units = Uuid::new_v4();
+    let bx_asset = Uuid::new_v4();
     let document = Uuid::new_v4();
     let valuation = Uuid::new_v4();
     let bx_snapshot = Uuid::new_v4();
@@ -199,7 +250,7 @@ async fn seed(pool: &PgPool) -> Fixture {
               unrealized_invested_capital, total_unrealized_value,
               source_document_id, source_page, natural_key, knowledge_at)
          VALUES ($1, $2, $3, $4, $5, '2026-09-30', 49922, 65700, 48954, 65700,
-                 $6, 1, 'valuation:test', NOW())",
+                 $6, 1, 'valuation:test', '2026-11-01T00:00:00Z')",
     )
     .bind(valuation)
     .bind(dataset)
@@ -215,9 +266,10 @@ async fn seed(pool: &PgPool) -> Fixture {
              (id, dataset_id, owner_id, portfolio_id, as_of_date, units_granted,
               gross_withheld_for_taxes, net_units, unvested_units,
               vested_restricted_units, total_awards_settled, value_per_unit,
-              total_value, source_document_id, source_page, natural_key)
+              total_value, source_document_id, source_page, natural_key,
+              knowledge_at)
          VALUES ($1, $2, $3, $4, '2026-10-01', 3808, 536, 723, 2282, 267, 2549,
-                 120, 305880, $5, 1, 'bx-equity:test')",
+                 120, 305880, $5, 1, 'bx-equity:test', '2026-11-01T00:00:00Z')",
     )
     .bind(bx_snapshot)
     .bind(dataset)
@@ -227,6 +279,34 @@ async fn seed(pool: &PgPool) -> Fixture {
     .execute(pool)
     .await
     .expect("bx snapshot");
+    sqlx::query(
+        "INSERT INTO assets (id, asset_type, display_name, currency)
+         VALUES ($1, 'stock', 'BX Units', 'USD')",
+    )
+    .bind(bx_asset)
+    .execute(pool)
+    .await
+    .expect("bx asset");
+    sqlx::query(
+        "INSERT INTO bx_wealth_assets (asset_id, owner_id, asset_kind)
+         VALUES ($1, $2, 'bx_units')",
+    )
+    .bind(bx_asset)
+    .bind(OWNER)
+    .execute(pool)
+    .await
+    .expect("bx wealth asset");
+    sqlx::query(
+        "INSERT INTO market_observations
+             (id, asset_id, kind, interval_seconds, valid_at, source, known_at,
+              content_hash, close, currency, adjustment)
+         VALUES (gen_random_uuid(), $1, 'eod', 0, '2026-12-09T00:00:00Z',
+                 'test', '2026-12-09T21:00:00Z', 'bx-market-test', 130, 'USD', 'unadjusted')",
+    )
+    .bind(bx_asset)
+    .execute(pool)
+    .await
+    .expect("bx market observation");
     let contribution = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO bx_contributions
@@ -234,7 +314,7 @@ async fn seed(pool: &PgPool) -> Fixture {
               investment_name, effective_date, amount, amount_type,
               source_document_id, source_page, natural_key, knowledge_at)
          VALUES ($1, $2, $3, $4, $5, 'altus', 'Altus', '2026-02-23', 220.46,
-                 'mandatory', $6, 1, 'contribution:test', NOW())",
+                 'mandatory', $6, 1, 'contribution:test', '2026-11-01T00:00:00Z')",
     )
     .bind(contribution)
     .bind(dataset)
@@ -252,7 +332,7 @@ async fn seed(pool: &PgPool) -> Fixture {
               total_net_distribution, source_document_id, source_page,
               natural_key, knowledge_at)
          VALUES ($1, $2, $3, $4, $5, 'altus', 'Altus', '2026-02-25', 17.36,
-                 17.36, $6, 1, 'distribution:test', NOW())",
+                 17.36, $6, 1, 'distribution:test', '2026-11-01T00:00:00Z')",
     )
     .bind(Uuid::new_v4())
     .bind(dataset)
@@ -313,6 +393,9 @@ async fn seed(pool: &PgPool) -> Fixture {
     .execute(pool)
     .await
     .expect("migration file");
+    obolargus_core::bx_wealth::temporal_backfill::project_bx_temporal(pool)
+        .await
+        .expect("project BX temporal");
     Fixture {
         dataset,
         fund,
@@ -320,6 +403,7 @@ async fn seed(pool: &PgPool) -> Fixture {
         strategy,
         fund_portfolio,
         bx_units,
+        bx_asset,
         document,
         valuation,
         bx_snapshot,
@@ -354,8 +438,38 @@ async fn cleanup(pool: &PgPool, fixture: &Fixture) {
         .execute(pool)
         .await
         .ok();
+    sqlx::query("DELETE FROM market_observations WHERE asset_id = $1")
+        .bind(fixture.bx_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_wealth_assets WHERE asset_id = $1")
+        .bind(fixture.bx_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM assets WHERE id = $1")
+        .bind(fixture.bx_asset)
+        .execute(pool)
+        .await
+        .ok();
     sqlx::query("DELETE FROM bx_migration_sets WHERE id = $1")
         .bind(fixture.migration)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM market_observations WHERE asset_id = $1")
+        .bind(fixture.bx_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM bx_wealth_assets WHERE asset_id = $1")
+        .bind(fixture.bx_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM assets WHERE id = $1")
+        .bind(fixture.bx_asset)
         .execute(pool)
         .await
         .ok();
@@ -425,13 +539,30 @@ async fn hierarchy_and_detail_return_seeded_values() {
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
     assert!(
-        body["reported_value"]
+        body["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("397070")
+    );
+    assert_eq!(body["root"]["name"], "BX Wealth — Test");
+    assert_eq!(body["root"]["children"].as_array().unwrap().len(), 2);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios?as_of=2026-10-15",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(
+        body["value"]
             .as_str()
             .unwrap_or_default()
             .starts_with("371580")
     );
-    assert_eq!(body["root"]["name"], "BX Wealth — Test");
-    assert_eq!(body["root"]["children"].as_array().unwrap().len(), 2);
 
     for portfolio in [fixture.root, fixture.strategy] {
         let response = common::auth::send(
@@ -455,12 +586,232 @@ async fn hierarchy_and_detail_return_seeded_values() {
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
     assert!(
-        body["summary"]["reported_value"]
+        body["summary"]["value"]
             .as_str()
             .unwrap_or_default()
             .starts_with("65700")
     );
     assert_eq!(body["valuations"].as_array().unwrap().len(), 1);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!("/api/bx-wealth/portfolios/{}", fixture.bx_units),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(
+        body["summary"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("331370")
+    );
+    assert_eq!(
+        body["summary"]["components"][0]["price_source"],
+        "market_price"
+    );
+    assert!(
+        body["summary"]["components"][0]["price"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("130")
+    );
+    assert_eq!(
+        body["summary"]["components"][0]["quantity_as_of"],
+        "2026-10-01"
+    );
+    assert_eq!(
+        body["summary"]["components"][0]["price_as_of"],
+        "2026-12-09"
+    );
+
+    cleanup(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let fixture = seed(&pool).await;
+    let (state, token, _actor) = harness(pool.clone());
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios?known_as_of=2026-11-15",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(
+        body["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("371580")
+    );
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios?known_as_of=2026-10-01",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(body["value"].is_null());
+    assert_eq!(body["coverage"], "none");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!(
+            "/api/bx-wealth/portfolios/{}?known_as_of=2026-11-15",
+            fixture.bx_units
+        ),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(
+        body["summary"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("305880")
+    );
+    assert_eq!(body["summary"]["components"][0]["price_source"], "nav");
+    assert_eq!(
+        body["summary"]["components"][0]["price_as_of"],
+        "2026-10-01"
+    );
+
+    for (as_of, contributions, distributions, valuations) in [
+        ("2026-02-01", 0, 0, 0),
+        ("2026-03-01", 1, 1, 0),
+        ("2026-10-15", 1, 1, 1),
+    ] {
+        let response = common::auth::send(
+            &state,
+            axum::http::Method::GET,
+            &format!(
+                "/api/bx-wealth/portfolios/{}?as_of={as_of}",
+                fixture.fund_portfolio
+            ),
+            None,
+            Some(&token),
+        )
+        .await;
+        let response = common::auth::assert_status(response, StatusCode::OK);
+        let body = common::auth::json(response).await;
+        assert_eq!(
+            body["contributions"].as_array().unwrap().len(),
+            contributions,
+            "contributions at {as_of}"
+        );
+        assert_eq!(
+            body["distributions"].as_array().unwrap().len(),
+            distributions,
+            "distributions at {as_of}"
+        );
+        assert_eq!(
+            body["valuations"].as_array().unwrap().len(),
+            valuations,
+            "valuations at {as_of}"
+        );
+    }
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!(
+            "/api/bx-wealth/portfolios/{}?as_of=2026-03-01&known_as_of=2026-10-01",
+            fixture.fund_portfolio
+        ),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(body["contributions"].as_array().unwrap().is_empty());
+    assert!(body["distributions"].as_array().unwrap().is_empty());
+    assert!(body["summary"]["value"].is_null());
+
+    cleanup(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn temporal_validation_and_missing_periods_are_explicit() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    reset_bx(&pool).await;
+    let fixture = seed(&pool).await;
+    let (state, token, _actor) = harness(pool.clone());
+
+    for path in [
+        "/api/bx-wealth/portfolios?as_of=not-a-date",
+        "/api/bx-wealth/portfolios?known_as_of=not-a-date",
+    ] {
+        let response =
+            common::auth::send(&state, axum::http::Method::GET, path, None, Some(&token)).await;
+        let response = common::auth::assert_status(response, StatusCode::BAD_REQUEST);
+        let body = common::auth::json(response).await;
+        assert_eq!(body["error"]["code"], "invalid_time");
+    }
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios/00000000-0000-4000-8000-000000000000",
+        None,
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::NOT_FOUND);
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/bx-wealth/portfolios?as_of=2025-01-01",
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert!(body["value"].is_null());
+    assert_eq!(body["coverage"], "none");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        &format!(
+            "/api/bx-wealth/portfolios/{}?as_of=2027-06-15",
+            fixture.fund_portfolio
+        ),
+        None,
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(
+        body["missing_periods"],
+        serde_json::json!(["2026-12-31", "2027-03-31"])
+    );
 
     cleanup(&pool, &fixture).await;
 }

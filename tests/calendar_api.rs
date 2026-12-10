@@ -293,6 +293,11 @@ async fn management_surface_lists_imports_assigns_and_retires() {
         .await
         .expect("count");
     assert_eq!(rows, 0);
+    // Other suites in this binary expect the bundled calendar to be active.
+    sqlx::query("UPDATE exchange_calendars SET active = true WHERE mic = 'XNAS'")
+        .execute(&pool)
+        .await
+        .expect("reactivate XNAS");
 }
 
 #[tokio::test]

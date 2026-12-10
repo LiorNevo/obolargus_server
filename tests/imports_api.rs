@@ -383,6 +383,43 @@ async fn review_mapping_report_and_file_routes() {
         axum::http::Method::POST,
         &format!("/api/imports/{}/decisions", session.id),
         Some(serde_json::json!({
+            "subject_type": "record",
+            "decision": "approve",
+            "reason": "bulk ok",
+            "all": true
+        })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+    let approved: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM import_records
+         WHERE session_id = $1 AND status = 'approved'",
+    )
+    .bind(session.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(approved, records.len() as i64);
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/decisions", session.id),
+        Some(serde_json::json!({
+            "subject_type": "record",
+            "decision": "exclude",
+            "reason": "bulk exclude is not supported",
+            "all": true
+        })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/decisions", session.id),
+        Some(serde_json::json!({
             "subject_type": "nonsense",
             "subject_id": records[0],
             "decision": "approve",

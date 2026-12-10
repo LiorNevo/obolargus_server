@@ -1,14 +1,15 @@
 //! BX Wealth portfolio read routes.
-
-use std::collections::HashMap;
+//!
+//! The portfolio value is resolved at a selected effective date and optional
+//! knowledge cutoff. There is one value per portfolio; reported statement
+//! values and market closes are datapoints in the same timeline.
 
 use axum::Json;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
-use chrono::{Datelike, NaiveDate};
-use rust_decimal::Decimal;
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -17,6 +18,10 @@ use crate::bx_wealth::owner::{final_owner_id, require_primary_owner};
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
 use crate::routes::ApiResult;
+use obolargus_core::bx_wealth::valuation::bx_wealth_tree_at;
+use obolargus_core::temporal::error::TemporalError;
+use obolargus_core::temporal::instant::{KnownAt, ValidAt};
+use obolargus_core::temporal::positions::ResolvedPortfolio;
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<ApiErrorBody>)> {
     state.pool.as_ref().ok_or_else(|| {
@@ -28,113 +33,109 @@ fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, Json<Api
     })
 }
 
-#[derive(Debug, Clone, FromRow)]
-struct PortfolioRow {
-    id: Uuid,
-    name: String,
-    parent_id: Option<Uuid>,
-    node_kind: String,
-    strategy: Option<String>,
-    fund_code: Option<String>,
-    status: String,
-    reported_value: Option<Decimal>,
-    remaining_invested_capital: Option<Decimal>,
-    as_of_date: Option<NaiveDate>,
+fn map_temporal_error(error: TemporalError) -> (StatusCode, Json<ApiErrorBody>) {
+    match error {
+        TemporalError::InvalidTime { detail } => {
+            api_error(StatusCode::BAD_REQUEST, "invalid_time", detail)
+        }
+        TemporalError::UnknownSubject { subject, id } => api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("{subject} {id}"),
+        ),
+        other => {
+            tracing::error!(error = %other, "BX temporal valuation failed");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "The portfolio valuation could not be completed.",
+            )
+        }
+    }
 }
 
-async fn load_rows(pool: &sqlx::PgPool, owner_id: &str) -> Result<Vec<PortfolioRow>, sqlx::Error> {
-    sqlx::query_as::<_, PortfolioRow>(
-        r#"
-        SELECT p.id, p.name, p.parent_id, w.node_kind, w.strategy,
-               f.short_code AS fund_code, w.status,
-               COALESCE(
-                   latest.total_unrealized_value,
-                   (SELECT b.total_value FROM bx_bx_equity_snapshots b
-                    WHERE b.portfolio_id = p.id
-                    ORDER BY b.as_of_date DESC LIMIT 1)
-               ) AS reported_value,
-               latest.total_remaining_invested_capital AS remaining_invested_capital,
-               COALESCE(
-                   latest.as_of_date,
-                   (SELECT b.as_of_date FROM bx_bx_equity_snapshots b
-                    WHERE b.portfolio_id = p.id
-                    ORDER BY b.as_of_date DESC LIMIT 1)
-               ) AS as_of_date
-        FROM portfolios p
-        JOIN bx_wealth_portfolios w ON w.portfolio_id = p.id
-        LEFT JOIN bx_funds f ON f.id = w.fund_id
-        LEFT JOIN LATERAL (
-            SELECT total_unrealized_value, total_remaining_invested_capital, as_of_date
-            FROM bx_valuation_snapshots v
-            WHERE v.portfolio_id = p.id
-            ORDER BY v.as_of_date DESC
-            LIMIT 1
-        ) latest ON TRUE
-        WHERE w.owner_id = $1
-        ORDER BY w.sort_order, p.name
-        "#,
-    )
-    .bind(owner_id)
-    .fetch_all(pool)
-    .await
+/// Time-travel query parameters.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+pub struct PortfolioQuery {
+    /// Effective date or RFC 3339 instant. A date means end of that day in UTC.
+    pub as_of: Option<String>,
+    /// Optional knowledge cutoff date or RFC 3339 instant.
+    pub known_as_of: Option<String>,
 }
 
-fn node_value(row: &PortfolioRow, children: Vec<Value>, total: Decimal) -> Value {
-    let reported = if total.is_zero() {
-        row.reported_value
-    } else {
-        Some(total)
+fn parse_valid(raw: Option<&str>) -> Result<ValidAt, TemporalError> {
+    let Some(raw) = raw else {
+        let date = Utc::now().date_naive();
+        let instant = date
+            .and_hms_micro_opt(23, 59, 59, 999_999)
+            .ok_or_else(|| TemporalError::invalid_time("invalid current date"))?;
+        return ValidAt::new(instant.and_utc());
     };
+    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        let instant = date
+            .and_hms_micro_opt(23, 59, 59, 999_999)
+            .ok_or_else(|| TemporalError::invalid_time(format!("invalid date {raw}")))?;
+        return ValidAt::new(instant.and_utc());
+    }
+    let instant = raw
+        .parse::<DateTime<Utc>>()
+        .map_err(|error| TemporalError::invalid_time(format!("{raw}: {error}")))?;
+    ValidAt::new(instant)
+}
+
+fn parse_known(raw: Option<&str>) -> Result<Option<KnownAt>, TemporalError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        let instant = date
+            .and_hms_micro_opt(23, 59, 59, 999_999)
+            .ok_or_else(|| TemporalError::invalid_time(format!("invalid date {raw}")))?;
+        return Ok(Some(KnownAt::new(instant.and_utc())?));
+    }
+    let instant = raw
+        .parse::<DateTime<Utc>>()
+        .map_err(|error| TemporalError::invalid_time(format!("{raw}: {error}")))?;
+    Ok(Some(KnownAt::new(instant)?))
+}
+
+fn node_json(node: &ResolvedPortfolio) -> Value {
     json!({
-        "portfolio_id": row.id,
-        "name": row.name,
-        "node_kind": row.node_kind,
-        "strategy": row.strategy,
-        "fund_code": row.fund_code,
-        "status": row.status,
-        "value_source": if row.fund_code.is_some() {
-            "valuation"
-        } else if row.node_kind == "corporate_equity" {
-            "bx_equity"
-        } else {
-            "aggregate"
-        },
-        "reported_value": reported.map(|value| value.to_string()),
-        "remaining_invested_capital": row.remaining_invested_capital.map(|value| value.to_string()),
-        "as_of_date": row.as_of_date.map(|date| date.to_string()),
-        "children": children,
+        "portfolio_id": node.portfolio_id,
+        "name": node.name,
+        "node_kind": node.node_kind,
+        "strategy": node.strategy,
+        "fund_code": node.fund_code,
+        "status": node.status,
+        "value": node.value.map(|value| value.to_string()),
+        "value_source": node.value_source,
+        "value_as_of": node.value_as_of.map(|at| at.to_rfc3339()),
+        "known_at": node.known_at.map(|at| at.to_rfc3339()),
+        "remaining_invested_capital": node.remaining_capital.map(|value| value.to_string()),
+        "coverage": node.coverage.as_str(),
+        "unpriced_children": node.unpriced_children,
+        "unpriced_names": node.unpriced_names,
+        "children": node.children.iter().map(node_json).collect::<Vec<_>>(),
     })
 }
 
-fn build_tree(rows: &[PortfolioRow]) -> (Value, Decimal) {
-    let mut by_parent: HashMap<Option<Uuid>, Vec<&PortfolioRow>> = HashMap::new();
-    for row in rows {
-        by_parent.entry(row.parent_id).or_default().push(row);
+fn find_node(node: &ResolvedPortfolio, id: Uuid) -> Option<&ResolvedPortfolio> {
+    if node.portfolio_id == id {
+        return Some(node);
     }
-    let root = rows
-        .iter()
-        .find(|row| row.parent_id.is_none())
-        .or_else(|| rows.first());
-    let Some(root) = root else {
-        return (json!(null), Decimal::ZERO);
-    };
-    fn build(
-        row: &PortfolioRow,
-        by_parent: &HashMap<Option<Uuid>, Vec<&PortfolioRow>>,
-    ) -> (Value, Decimal) {
-        let mut child_values = Vec::new();
-        let mut total = Decimal::ZERO;
-        for child in by_parent.get(&Some(row.id)).into_iter().flatten() {
-            let (value, child_total) = build(child, by_parent);
-            child_values.push(value);
-            total += child_total;
-        }
-        let own = row.reported_value.unwrap_or(Decimal::ZERO);
-        let total = if child_values.is_empty() { own } else { total };
-        (node_value(row, child_values, total), total)
-    }
-    let (value, total) = build(root, &by_parent);
-    (value, total)
+    node.children.iter().find_map(|child| find_node(child, id))
+}
+
+fn component_json(component: &obolargus_core::temporal::positions::ValuationComponent) -> Value {
+    json!({
+        "asset_id": component.asset_id,
+        "quantity": component.quantity.to_string(),
+        "quantity_as_of": component.quantity_as_of,
+        "price": component.price.to_string(),
+        "price_source": component.price_source,
+        "price_as_of": component.price_as_of,
+        "value": component.value.to_string(),
+    })
 }
 
 /// `GET /api/bx-wealth/portfolios`
@@ -142,26 +143,30 @@ fn build_tree(rows: &[PortfolioRow]) -> (Value, Decimal) {
     get,
     path = "/api/bx-wealth/portfolios",
     tag = "bx-wealth",
-    summary = "Read the portfolio hierarchy",
-
+    summary = "Read the portfolio hierarchy at a selected date",
+    params(PortfolioQuery),
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn hierarchy(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
+    Query(query): Query<PortfolioQuery>,
 ) -> ApiResult<Value> {
     let pool = require_pool(&state)?;
     require_primary_owner(&state, &auth).map_err(map_bx_error)?;
-    let rows = load_rows(pool, &final_owner_id(&state, &auth))
+    let valid_at = parse_valid(query.as_of.as_deref()).map_err(map_temporal_error)?;
+    let known_at = parse_known(query.known_as_of.as_deref()).map_err(map_temporal_error)?;
+    let owner = final_owner_id(&state, &auth);
+    let root = bx_wealth_tree_at(pool, &owner, valid_at, known_at)
         .await
-        .map_err(|error| map_bx_error(error.into()))?;
-    let (root, total) = build_tree(&rows);
-    let as_of = rows.iter().filter_map(|row| row.as_of_date).max();
+        .map_err(map_temporal_error)?;
     Ok(Json(json!({
-        "root": root,
-        "reported_value": total.to_string(),
-        "as_of_date": as_of.map(|date| date.to_string()),
+        "as_of": valid_at.as_datetime().to_rfc3339(),
+        "known_as_of": known_at.map(|at| at.as_datetime().to_rfc3339()),
         "currency": "USD",
+        "coverage": root.as_ref().map(|root| root.coverage.as_str()).unwrap_or("none"),
+        "value": root.as_ref().and_then(|root| root.value).map(|value| value.to_string()),
+        "root": root.as_ref().map(node_json),
     })))
 }
 
@@ -170,27 +175,36 @@ pub async fn hierarchy(
     get,
     path = "/api/bx-wealth/portfolios/{portfolio_id}",
     tag = "bx-wealth",
-    summary = "Read portfolio detail",
-    params(("portfolio_id" = Uuid, Path, description = "Portfolio id")),
+    summary = "Read portfolio detail at a selected date",
+    params(("portfolio_id" = Uuid, Path, description = "Portfolio id"), PortfolioQuery),
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn detail(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Path(portfolio_id): Path<Uuid>,
+    Query(query): Query<PortfolioQuery>,
 ) -> ApiResult<Value> {
     let pool = require_pool(&state)?;
     require_primary_owner(&state, &auth).map_err(map_bx_error)?;
-    let rows = load_rows(pool, &final_owner_id(&state, &auth))
+    let valid_at = parse_valid(query.as_of.as_deref()).map_err(map_temporal_error)?;
+    let known_at = parse_known(query.known_as_of.as_deref()).map_err(map_temporal_error)?;
+    let owner = final_owner_id(&state, &auth);
+    let root = bx_wealth_tree_at(pool, &owner, valid_at, known_at)
         .await
-        .map_err(|error| map_bx_error(error.into()))?;
-    let Some(row) = rows.iter().find(|row| row.id == portfolio_id) else {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "portfolio not found",
-        ));
-    };
+        .map_err(map_temporal_error)?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "portfolio hierarchy is empty",
+            )
+        })?;
+    let node = find_node(&root, portfolio_id)
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found", "portfolio not found"))?;
+    let as_of_date = valid_at.as_datetime().date_naive();
+    let known_value = known_at.map(|at| at.as_datetime());
+
     let contributions: Vec<Value> = sqlx::query_as::<
         _,
         (
@@ -208,10 +222,14 @@ pub async fn detail(
         r#"SELECT id, effective_date, amount::text, amount_type,
                   investment_date, election_period, investment_name,
                   source_document_id, source_page
-           FROM bx_contributions WHERE portfolio_id = $1
+           FROM bx_contributions
+           WHERE portfolio_id = $1 AND effective_date <= $2
+             AND ($3::timestamptz IS NULL OR knowledge_at <= $3)
            ORDER BY effective_date"#,
     )
     .bind(portfolio_id)
+    .bind(as_of_date)
+    .bind(known_value)
     .fetch_all(pool)
     .await
     .map_err(|error| map_bx_error(error.into()))?
@@ -261,10 +279,14 @@ pub async fn detail(
                   return_of_capital::text, gain_on_investment::text,
                   current_income::text, investment_name,
                   source_document_id, source_page
-           FROM bx_distributions WHERE portfolio_id = $1
+           FROM bx_distributions
+           WHERE portfolio_id = $1 AND effective_date <= $2
+             AND ($3::timestamptz IS NULL OR knowledge_at <= $3)
            ORDER BY effective_date"#,
     )
     .bind(portfolio_id)
+    .bind(as_of_date)
+    .bind(known_value)
     .fetch_all(pool)
     .await
     .map_err(|error| map_bx_error(error.into()))?
@@ -290,10 +312,14 @@ pub async fn detail(
         r#"SELECT as_of_date, total_unrealized_value::text,
                   total_remaining_invested_capital::text,
                   source_document_id, source_page
-           FROM bx_valuation_snapshots WHERE portfolio_id = $1
+           FROM bx_valuation_snapshots
+           WHERE portfolio_id = $1 AND as_of_date <= $2
+             AND ($3::timestamptz IS NULL OR knowledge_at <= $3)
            ORDER BY as_of_date"#,
     )
     .bind(portfolio_id)
+    .bind(as_of_date)
+    .bind(known_value)
     .fetch_all(pool)
     .await
     .map_err(|error| map_bx_error(error.into()))?
@@ -310,60 +336,52 @@ pub async fn detail(
     .collect();
 
     let valuation_dates: Vec<NaiveDate> = sqlx::query_scalar(
-        "SELECT as_of_date FROM bx_valuation_snapshots WHERE portfolio_id = $1 ORDER BY as_of_date",
+        r#"SELECT as_of_date FROM bx_valuation_snapshots
+           WHERE portfolio_id = $1 AND as_of_date <= $2
+             AND ($3::timestamptz IS NULL OR knowledge_at <= $3)
+           ORDER BY as_of_date"#,
     )
     .bind(portfolio_id)
+    .bind(as_of_date)
+    .bind(known_value)
     .fetch_all(pool)
     .await
     .map_err(|error| map_bx_error(error.into()))?;
-    let missing_periods = missing_quarters(&valuation_dates);
-    let derivation = json!({
-        "reported_value": if row.fund_code.is_some() { "latest valuation" } else if row.node_kind == "corporate_equity" { "latest BX equity snapshot" } else { "sum of child portfolios" },
-        "remaining_invested_capital": "latest valuation",
-        "missing_periods": "quarter-end dates without a valuation snapshot",
-    });
-
-    let children: Vec<Value> = rows
-        .iter()
-        .filter(|candidate| candidate.parent_id == Some(portfolio_id))
-        .map(|child| {
-            node_value(
-                child,
-                Vec::new(),
-                child.reported_value.unwrap_or(Decimal::ZERO),
-            )
-        })
-        .collect();
+    let missing_periods = missing_quarters(&valuation_dates, as_of_date);
 
     Ok(Json(json!({
+        "as_of": valid_at.as_datetime().to_rfc3339(),
+        "known_as_of": known_at.map(|at| at.as_datetime().to_rfc3339()),
         "portfolio": {
-            "portfolio_id": row.id,
-            "name": row.name,
-            "node_kind": row.node_kind,
-            "fund_code": row.fund_code,
-            "status": row.status,
+            "portfolio_id": node.portfolio_id,
+            "name": node.name,
+            "node_kind": node.node_kind,
+            "fund_code": node.fund_code,
+            "status": node.status,
         },
         "summary": {
-            "reported_value": row.reported_value.map(|value| value.to_string()),
-            "remaining_invested_capital": row.remaining_invested_capital.map(|value| value.to_string()),
-            "as_of_date": row.as_of_date.map(|date| date.to_string()),
+            "value": node.value.map(|value| value.to_string()),
+            "value_source": node.value_source,
+            "value_as_of": node.value_as_of.map(|at| at.to_rfc3339()),
+            "known_at": node.known_at.map(|at| at.to_rfc3339()),
+            "remaining_invested_capital": node.remaining_capital.map(|value| value.to_string()),
+            "coverage": node.coverage.as_str(),
             "currency": "USD",
+            "components": node.components.iter().map(component_json).collect::<Vec<_>>(),
+            "unpriced": node.unpriced_children,
+            "unpriced_names": node.unpriced_names,
         },
         "contributions": contributions,
         "distributions": distributions,
         "valuations": valuations,
         "missing_periods": missing_periods,
-        "derivation": derivation,
         "investment_details": [],
-        "children": children,
+        "children": node.children.iter().map(node_json).collect::<Vec<_>>(),
     })))
 }
 
-fn missing_quarters(dates: &[NaiveDate]) -> Vec<String> {
+fn missing_quarters(dates: &[NaiveDate], as_of: NaiveDate) -> Vec<String> {
     let Some(first) = dates.first().copied() else {
-        return Vec::new();
-    };
-    let Some(last) = dates.last().copied() else {
         return Vec::new();
     };
     let mut present = std::collections::BTreeSet::new();
@@ -372,7 +390,7 @@ fn missing_quarters(dates: &[NaiveDate]) -> Vec<String> {
     }
     let mut cursor = quarter_end(first.year(), first.month());
     let mut missing = Vec::new();
-    while cursor <= last {
+    while cursor <= as_of {
         if !present.contains(&cursor) {
             missing.push(cursor.to_string());
         }

@@ -14,7 +14,7 @@ fn empty_temporal_modules_are_removed() {
     if !root.exists() {
         return;
     }
-    for module in ["ingest", "positions", "retention"] {
+    for module in ["ingest", "retention"] {
         assert!(
             !root.join(module).join("mod.rs").exists(),
             "empty temporal module `{module}` still exists"

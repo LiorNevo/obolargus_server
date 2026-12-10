@@ -166,7 +166,7 @@ pub struct AppConfig {
     /// Comma-separated enabled import adapter ids.
     #[envconfig(
         from = "IMPORT_ENABLED_ADAPTERS",
-        default = "bx_wealth,schwab,td_bank,w2"
+        default = "bx_wealth,investment_breakdown,schwab,td_bank,w2"
     )]
     pub import_enabled_adapters: String,
     /// Optional watched-folder source.
@@ -529,7 +529,7 @@ impl Default for AppConfig {
             import_max_file_bytes: 20_971_520,
             import_allowed_mime_types: "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
             import_temp_dir: "obolargus_imports/tmp".to_string(),
-            import_enabled_adapters: "bx_wealth,schwab,td_bank,w2".to_string(),
+            import_enabled_adapters: "bx_wealth,investment_breakdown,schwab,td_bank,w2".to_string(),
             import_watched_folder: String::new(),
             import_age_recipient: String::new(),
             import_age_identity_file: String::new(),
