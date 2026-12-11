@@ -613,6 +613,11 @@ async fn hierarchy_and_detail_return_seeded_values() {
         body["summary"]["components"][0]["price_source"],
         "market_price"
     );
+    assert_eq!(body["summary"]["components"][0]["price_source_id"], "test");
+    assert_eq!(
+        body["summary"]["components"][0]["price_adjustment"],
+        "unadjusted"
+    );
     assert!(
         body["summary"]["components"][0]["price"]
             .as_str()
@@ -691,6 +696,13 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
             .starts_with("305880")
     );
     assert_eq!(body["summary"]["components"][0]["price_source"], "nav");
+    assert_eq!(body["summary"]["components"][0]["price_adjustment"], "none");
+    assert!(
+        body["summary"]["components"][0]["price_source_id"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("bx:")
+    );
     assert_eq!(
         body["summary"]["components"][0]["price_as_of"],
         "2026-10-01"

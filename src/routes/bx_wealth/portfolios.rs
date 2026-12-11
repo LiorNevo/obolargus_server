@@ -133,6 +133,8 @@ fn component_json(component: &obolargus_core::temporal::positions::ValuationComp
         "quantity_as_of": component.quantity_as_of,
         "price": component.price.to_string(),
         "price_source": component.price_source,
+        "price_source_id": component.price_source_id,
+        "price_adjustment": component.price_adjustment,
         "price_as_of": component.price_as_of,
         "value": component.value.to_string(),
     })

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use obolargus_core::temporal::facts::read::{
-    fact_as_known, fact_at, fact_history, fact_series_page,
+    fact_as_known_with_source, fact_at_with_source, fact_history, fact_series_page_with_source,
 };
 use obolargus_core::temporal::{
     FactInput, FactPoint, FactSubject, FactValue, KnownAt, RetractionInput, TemporalError,
@@ -323,6 +323,8 @@ pub struct FactQuery {
     pub valid_at: String,
     /// Transaction-time cutoff; omit for latest knowledge.
     pub known_at: Option<String>,
+    /// Source pin; omit to use the declared source precedence.
+    pub source: Option<String>,
 }
 
 /// `GET /api/domain/{subject}/{subject_id}/facts/{fact_type}` — one value.
@@ -349,16 +351,26 @@ pub async fn get_fact(
         let valid_at = parse_valid(&query.valid_at)?;
         match &query.known_at {
             Some(raw) => {
-                fact_as_known(
+                fact_as_known_with_source(
                     pool(&state)?,
                     subject,
                     &fact_type,
                     valid_at,
                     parse_known(raw)?,
+                    query.source.as_deref(),
                 )
                 .await
             }
-            None => fact_at(pool(&state)?, subject, &fact_type, valid_at).await,
+            None => {
+                fact_at_with_source(
+                    pool(&state)?,
+                    subject,
+                    &fact_type,
+                    valid_at,
+                    query.source.as_deref(),
+                )
+                .await
+            }
         }
     }
     .await;
@@ -548,6 +560,8 @@ pub struct SeriesQuery {
     pub to: String,
     /// Transaction-time cutoff; omit for latest knowledge.
     pub known_at: Option<String>,
+    /// Source pin; omit to use the declared source precedence.
+    pub source: Option<String>,
     /// Page size, 1..=20000; defaults to 5000.
     pub limit: Option<u32>,
     /// Opaque continuation token from `next_cursor`.
@@ -668,7 +682,18 @@ pub async fn fact_series_handler(
             "The series read is unavailable without a database.",
         );
     };
-    match fact_series_page(pool, subject, &fact_type, window, known_at, after, limit).await {
+    match fact_series_page_with_source(
+        pool,
+        subject,
+        &fact_type,
+        window,
+        known_at,
+        after,
+        limit,
+        query.source.as_deref(),
+    )
+    .await
+    {
         Ok(page) => {
             let first = page.points.first().map(|point| {
                 point
