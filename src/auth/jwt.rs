@@ -158,7 +158,7 @@ fn token_error(error: jsonwebtoken::errors::Error) -> TokenError {
 }
 
 fn minutes_to_seconds(minutes: u64) -> i64 {
-    i64::try_from(minutes.saturating_mul(60)).unwrap_or(i64::MAX)
+    crate::verified::minutes_to_seconds(minutes)
 }
 
 fn days_to_seconds(days: u64) -> i64 {

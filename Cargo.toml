@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+vstd = "=0.0.0-2026-12-06-0432"
 obolargus-core = { path = "../obolargus_core", features = ["openapi"] }
 lx_engine = { path = "../lx_engine" }
 axum = { version = "0.8.9", features = ["multipart"] }
@@ -33,6 +34,9 @@ utoipa-axum.workspace = true
 utoipa-swagger-ui.workspace = true
 cron = "0.17.0"
 tokio-util = "0.7.20"
+
+[package.metadata.verus]
+verify = true
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

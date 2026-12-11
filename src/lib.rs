@@ -21,6 +21,7 @@ pub mod market_data_provider;
 pub mod morpheus;
 pub mod routes;
 pub mod tasks;
+pub mod verified;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
