@@ -429,6 +429,16 @@ async fn review_mapping_report_and_file_routes() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let portfolio = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO portfolios (id, name, purpose, created_by)
+         VALUES ($1, 'Import target', 'test', $2)",
+    )
+    .bind(portfolio)
+    .bind(&owner)
+    .execute(&pool)
+    .await
+    .expect("portfolio");
     let response = common::auth::send(
         &state,
         axum::http::Method::POST,
@@ -437,7 +447,7 @@ async fn review_mapping_report_and_file_routes() {
             "source_type": "account",
             "source_key": "ABC",
             "target_entity_type": "portfolio",
-            "target_entity_id": Uuid::new_v4()
+            "target_entity_id": portfolio
         })),
         Some(&token),
     )
@@ -692,4 +702,9 @@ async fn review_mapping_report_and_file_routes() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    sqlx::query("DELETE FROM portfolios WHERE id = $1")
+        .bind(portfolio)
+        .execute(&pool)
+        .await
+        .expect("cleanup portfolio");
 }

@@ -249,8 +249,9 @@ impl GroupFixture {
         sqlx::query(
             "INSERT INTO load_range_groups (
                 id, owner_id, client_group_id, from_date, to_date, concurrency,
-                status, dates_requested, cancel_requested_at, started_at, ended_at
-             ) VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $10)",
+                status, dates_requested, cancel_requested_at, started_at, ended_at,
+                heartbeat_at
+             ) VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $10, $9)",
         )
         .bind(self.id)
         .bind(&self.owner_id)

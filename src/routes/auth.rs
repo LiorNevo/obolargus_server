@@ -214,7 +214,7 @@ pub async fn login(
     }
 
     let client = client_key(client);
-    if let Some(delay) = state.auth.sign_in_limiter.check(&client) {
+    if let Some(delay) = state.auth.sign_in_limiter.check_and_record(&client) {
         return Err(AuthApiError::RateLimited(retry_after_seconds(delay)));
     }
 
@@ -239,15 +239,10 @@ pub async fn login(
                 },
             }))
         }
-        Err(LoginError::InvalidCredential) => {
-            state.auth.sign_in_limiter.record(&client);
-            Err(AuthApiError::InvalidGoogleCredential)
-        }
-        Err(LoginError::NotAllowed) => {
-            state.auth.sign_in_limiter.record(&client);
-            Err(AuthApiError::AccountNotAllowed)
-        }
+        Err(LoginError::InvalidCredential) => Err(AuthApiError::InvalidGoogleCredential),
+        Err(LoginError::NotAllowed) => Err(AuthApiError::AccountNotAllowed),
         Err(LoginError::Unavailable(detail)) => {
+            state.auth.sign_in_limiter.reset(&client);
             tracing::error!(%detail, "Google credential verification unavailable");
             Err(AuthApiError::Unavailable)
         }

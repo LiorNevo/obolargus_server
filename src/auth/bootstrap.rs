@@ -11,6 +11,9 @@
 use std::fmt;
 
 use sqlx::PgPool;
+use uuid::Uuid;
+
+use obolargus_core::bx_wealth::BX_WEALTH_OWNER_SENTINEL;
 
 use super::AuthState;
 
@@ -69,7 +72,118 @@ const REASSIGN_STATEMENTS: &[(&str, &str)] = &[
         "UPDATE automation_runs SET owner_id = $1
          WHERE owner_id IS NULL OR owner_id = 'dev-user'",
     ),
+    (
+        "import_sessions",
+        "UPDATE import_sessions SET owner_id = $1
+         WHERE owner_id IS NULL OR owner_id = 'dev-user'",
+    ),
+    (
+        "import_files",
+        "UPDATE import_files SET owner_id = $1
+         WHERE owner_id IS NULL OR owner_id = 'dev-user'",
+    ),
+    (
+        "import_commits",
+        "UPDATE import_commits SET owner_id = $1
+         WHERE owner_id IS NULL OR owner_id = 'dev-user'",
+    ),
 ];
+
+/// Reassigns legacy import records that do not collide with an existing
+/// primary-owner record. Colliding records stay with their session for audit
+/// but are marked duplicates so the primary owner does not inherit a second
+/// row with the same identity.
+async fn reassign_legacy_import_records(pool: &PgPool, owner: &str) -> Result<u64, sqlx::Error> {
+    let reassigned = sqlx::query(
+        "UPDATE import_records r SET owner_id = $1
+         WHERE (r.owner_id IS NULL OR r.owner_id = 'dev-user')
+           AND NOT EXISTS (
+               SELECT 1 FROM import_records p
+               WHERE p.owner_id = $1
+                 AND p.record_type = r.record_type
+                 AND p.natural_key = r.natural_key
+           )",
+    )
+    .bind(owner)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let duplicates = sqlx::query(
+        "UPDATE import_records r
+         SET status = 'duplicate',
+             reason = 'legacy duplicate after auth migration'
+         WHERE (r.owner_id IS NULL OR r.owner_id = 'dev-user')
+           AND EXISTS (
+               SELECT 1 FROM import_records p
+               WHERE p.owner_id = $1
+                 AND p.record_type = r.record_type
+                 AND p.natural_key = r.natural_key
+           )",
+    )
+    .bind(owner)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    Ok(reassigned + duplicates)
+}
+
+/// Reassigns BX staging rows written in local development mode.
+///
+/// `bx_staged_datasets` has `UNIQUE (owner_id, version)` and only one approved
+/// dataset per owner, so each legacy row gets the next free version and an
+/// approved row is superseded when the primary owner already has one.
+async fn reassign_legacy_bx_staging(pool: &PgPool, owner: &str) -> Result<u64, sqlx::Error> {
+    let runs = sqlx::query(
+        "UPDATE bx_import_runs SET owner_id = $1
+         WHERE owner_id = 'dev-user' OR owner_id = $2",
+    )
+    .bind(owner)
+    .bind(BX_WEALTH_OWNER_SENTINEL)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let legacy: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM bx_staged_datasets
+         WHERE owner_id = 'dev-user' OR owner_id = $1
+         ORDER BY version",
+    )
+    .bind(BX_WEALTH_OWNER_SENTINEL)
+    .fetch_all(pool)
+    .await?;
+    let mut reassigned = 0;
+    for id in legacy {
+        let has_approved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM bx_staged_datasets
+                           WHERE owner_id = $1 AND status = 'approved')",
+        )
+        .bind(owner)
+        .fetch_one(pool)
+        .await?;
+        let version: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM bx_staged_datasets WHERE owner_id = $1",
+        )
+        .bind(owner)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query(
+            "UPDATE bx_staged_datasets
+             SET owner_id = $1, version = $2,
+                 status = CASE WHEN status = 'approved' AND $3 THEN 'superseded' ELSE status END
+             WHERE id = $4",
+        )
+        .bind(owner)
+        .bind(version)
+        .bind(has_approved)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        reassigned += 1;
+    }
+    Ok(runs + reassigned)
+}
 
 /// Reassigns legacy automation flows, renaming only the flows whose names
 /// collide with a flow already owned by the primary actor.
@@ -147,6 +261,24 @@ pub async fn run(pool: &PgPool, auth: &AuthState) -> Result<(), BootstrapError> 
                 rows = flows,
                 owner_id = %owner,
                 "reassigned legacy automation flows"
+            );
+        }
+
+        let import_records = reassign_legacy_import_records(pool, &owner).await?;
+        if import_records > 0 {
+            tracing::info!(
+                rows = import_records,
+                owner_id = %owner,
+                "reassigned legacy import records"
+            );
+        }
+
+        let bx_staging = reassign_legacy_bx_staging(pool, &owner).await?;
+        if bx_staging > 0 {
+            tracing::info!(
+                rows = bx_staging,
+                owner_id = %owner,
+                "reassigned legacy BX staging rows"
             );
         }
 

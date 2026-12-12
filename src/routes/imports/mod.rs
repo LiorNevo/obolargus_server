@@ -555,10 +555,17 @@ pub struct SourceLocationRequest {
 /// `PATCH /api/imports/settings/source-location`
 #[utoipa::path(patch, path = "/api/imports/settings/source-location", tag = "imports", summary = "Update the watched-folder source", responses((status = 200, description = "OK", body = serde_json::Value)))]
 pub async fn update_source_location(
-    State(_state): State<AppState>,
-    Extension(_auth): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
     Json(request): Json<SourceLocationRequest>,
 ) -> ApiResult<Value> {
+    if !state.auth.is_primary_owner(&auth) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "primary_owner_required",
+            "Only the primary owner may change or scan import sources.",
+        ));
+    }
     let mut watched = watched_folder().lock().map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -576,6 +583,13 @@ pub async fn scan(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
 ) -> ApiResult<Value> {
+    if !state.auth.is_primary_owner(&auth) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "primary_owner_required",
+            "Only the primary owner may change or scan import sources.",
+        ));
+    }
     let pool = require_pool(&state)?;
     let folder = current_watched_folder().or_else(|| {
         let configured = state.config.import_watched_folder.trim();

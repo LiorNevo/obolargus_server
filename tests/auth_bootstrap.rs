@@ -210,3 +210,186 @@ async fn bootstrap_renames_colliding_legacy_flows_instead_of_failing() {
         .await
         .expect("cleanup actor");
 }
+
+#[tokio::test]
+async fn bootstrap_reassigns_legacy_imports() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let suffix = uuid::Uuid::new_v4();
+    let primary_email = format!("import-primary-{suffix}@example.com");
+    let config = AppConfig {
+        auth_enabled: true,
+        google_client_id: "test-client.apps.googleusercontent.com".to_string(),
+        google_allowed_emails: primary_email.clone(),
+        primary_owner_email: primary_email.clone(),
+        jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
+        ..AppConfig::default()
+    };
+    let auth = AuthState::from_config(&config, Some(pool.clone())).expect("auth state");
+    bootstrap::run(&pool, &auth)
+        .await
+        .expect("initial bootstrap");
+
+    let session_id = uuid::Uuid::new_v4();
+    let file_id = uuid::Uuid::new_v4();
+    let record_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO import_sessions (id, owner_id, kind, status, phase)
+         VALUES ($1, 'dev-user', 'upload', 'review', 'review')",
+    )
+    .bind(session_id)
+    .execute(&pool)
+    .await
+    .expect("legacy import session");
+    sqlx::query(
+        "INSERT INTO import_files
+             (id, session_id, owner_id, original_filename, display_filename, sha256,
+              size_bytes, detected_mime_type, validated_mime_type, storage_key, status)
+         VALUES ($1, $2, 'dev-user', 'legacy.csv', 'legacy.csv', $3, 1,
+                 'text/csv', 'text/csv', $4, 'parsed')",
+    )
+    .bind(file_id)
+    .bind(session_id)
+    .bind(format!("sha-{suffix}"))
+    .bind(format!("sha256:sha-{suffix}"))
+    .execute(&pool)
+    .await
+    .expect("legacy import file");
+    sqlx::query(
+        "INSERT INTO import_records
+             (id, session_id, owner_id, record_type, natural_key, adapter_id,
+              adapter_version, payload, status)
+         VALUES ($1, $2, 'dev-user', 'transaction', $3, 'schwab', '1', '{}', 'staged')",
+    )
+    .bind(record_id)
+    .bind(session_id)
+    .bind(format!("legacy-{suffix}"))
+    .execute(&pool)
+    .await
+    .expect("legacy import record");
+
+    bootstrap::run(&pool, &auth)
+        .await
+        .expect("second bootstrap");
+    for table in ["import_sessions", "import_files", "import_records"] {
+        let query = if table == "import_sessions" {
+            "SELECT owner_id FROM import_sessions WHERE id = $1"
+        } else {
+            "SELECT owner_id FROM import_files WHERE session_id = $1"
+        };
+        let query = if table == "import_records" {
+            "SELECT owner_id FROM import_records WHERE session_id = $1"
+        } else {
+            query
+        };
+        let owner: String = sqlx::query_scalar(query)
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await
+            .expect("import owner");
+        assert_ne!(owner, "dev-user", "{table} must be reassigned");
+    }
+
+    sqlx::query("DELETE FROM import_records WHERE id = $1")
+        .bind(record_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup record");
+    sqlx::query("DELETE FROM import_files WHERE id = $1")
+        .bind(file_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup file");
+    sqlx::query("DELETE FROM import_sessions WHERE id = $1")
+        .bind(session_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup session");
+    sqlx::query("DELETE FROM actors WHERE lower(email) = lower($1)")
+        .bind(&primary_email)
+        .execute(&pool)
+        .await
+        .expect("cleanup actor");
+}
+
+#[tokio::test]
+async fn bootstrap_reassigns_legacy_bx_staging() {
+    let Some(pool) = migrated_pool().await else {
+        return;
+    };
+    let suffix = uuid::Uuid::new_v4();
+    let primary_email = format!("bx-primary-{suffix}@example.com");
+    let config = AppConfig {
+        auth_enabled: true,
+        google_client_id: "test-client.apps.googleusercontent.com".to_string(),
+        google_allowed_emails: primary_email.clone(),
+        primary_owner_email: primary_email.clone(),
+        jwt_secret: "test-secret-that-is-at-least-32-bytes".to_string(),
+        ..AppConfig::default()
+    };
+    let auth = AuthState::from_config(&config, Some(pool.clone())).expect("auth state");
+    bootstrap::run(&pool, &auth)
+        .await
+        .expect("initial bootstrap");
+    let primary = auth.primary_actor().expect("primary actor").id.to_string();
+
+    let run_id = uuid::Uuid::new_v4();
+    let dataset_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO bx_import_runs
+             (id, owner_id, kind, status, phase, inputs, corpus_root, started_at)
+         VALUES ($1, 'dev-user', 'extract', 'complete', 'report', '{}'::jsonb, 'BX Wealth', NOW())",
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await
+    .expect("legacy bx run");
+    sqlx::query(
+        "INSERT INTO bx_staged_datasets
+             (id, owner_id, import_run_id, version, status, corpus_fingerprint,
+              manifest_key, record_counts, totals)
+         VALUES ($1, $2, $3, 1, 'draft', $4, $5, '{}'::jsonb, '{}'::jsonb)",
+    )
+    .bind(dataset_id)
+    .bind("bx-wealth-primary")
+    .bind(run_id)
+    .bind(format!("sha256:{suffix}"))
+    .bind(format!("manifest:{suffix}"))
+    .execute(&pool)
+    .await
+    .expect("legacy bx dataset");
+
+    bootstrap::run(&pool, &auth)
+        .await
+        .expect("second bootstrap");
+    let run_owner: String = sqlx::query_scalar("SELECT owner_id FROM bx_import_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run owner");
+    let dataset_owner: String =
+        sqlx::query_scalar("SELECT owner_id FROM bx_staged_datasets WHERE id = $1")
+            .bind(dataset_id)
+            .fetch_one(&pool)
+            .await
+            .expect("dataset owner");
+    assert_eq!(run_owner, primary);
+    assert_eq!(dataset_owner, primary);
+
+    sqlx::query("DELETE FROM bx_staged_datasets WHERE id = $1")
+        .bind(dataset_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup dataset");
+    sqlx::query("DELETE FROM bx_import_runs WHERE id = $1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup run");
+    sqlx::query("DELETE FROM actors WHERE lower(email) = lower($1)")
+        .bind(&primary_email)
+        .execute(&pool)
+        .await
+        .expect("cleanup actor");
+}

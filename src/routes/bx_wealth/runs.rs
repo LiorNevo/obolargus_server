@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::AuthUser;
-use crate::bx_wealth::owner::require_primary_owner;
+use crate::bx_wealth::owner::{require_primary_owner, staging_owner_id};
 use crate::routes::bx_wealth::status::corpus_root;
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
@@ -76,9 +76,10 @@ pub async fn organize_corpus(
     }
     let root = PathBuf::from(corpus_root(&state));
     let inputs = serde_json::json!({ "mode": mode });
+    let owner = staging_owner_id(&state, &auth);
     let run_id = staging::create_import_run(
         pool,
-        &auth.owner_id,
+        &owner,
         "organize",
         "inventory",
         &root.display().to_string(),
@@ -176,12 +177,13 @@ pub async fn start_import(
         .corpus_root
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(corpus_root(&state)));
+    let owner = staging_owner_id(&state, &auth);
     let run_id = match request.resume_run_id {
         Some(run_id) => {
             let run = staging::get_import_run(pool, run_id)
                 .await
                 .map_err(map_bx_error)?;
-            if run.owner_id != auth.owner_id {
+            if run.owner_id != owner {
                 return Err(api_error(
                     StatusCode::NOT_FOUND,
                     "not_found",
@@ -192,7 +194,7 @@ pub async fn start_import(
         }
         None => staging::create_import_run(
             pool,
-            &auth.owner_id,
+            &owner,
             "extract",
             "inventory",
             &root.display().to_string(),
@@ -202,7 +204,6 @@ pub async fn start_import(
         .map_err(map_bx_error)?,
     };
     let pool = pool.clone();
-    let owner = auth.owner_id.clone();
     let root = root.clone();
     tokio::spawn(async move {
         let result = import::import_corpus_with_run(&pool, &owner, &root, run_id).await;
@@ -269,7 +270,7 @@ pub async fn get_run(
     let run = staging::get_import_run(pool, run_id)
         .await
         .map_err(map_bx_error)?;
-    if run.owner_id != auth.owner_id {
+    if run.owner_id != staging_owner_id(&state, &auth) {
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "not_found",

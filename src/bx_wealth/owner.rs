@@ -44,3 +44,16 @@ pub fn final_owner_id(state: &AppState, auth: &AuthUser) -> String {
         auth.owner_id.clone()
     }
 }
+
+/// Owner key used by private staging rows.
+///
+/// With auth disabled, staging uses the same sentinel as final data so the
+/// local workspace has one identity. With auth enabled, staging stays scoped
+/// to the signed-in actor.
+pub fn staging_owner_id(state: &AppState, auth: &AuthUser) -> String {
+    if state.auth.settings.enabled {
+        auth.owner_id.clone()
+    } else {
+        BX_WEALTH_OWNER_SENTINEL.to_string()
+    }
+}

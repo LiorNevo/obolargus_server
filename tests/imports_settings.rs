@@ -92,5 +92,19 @@ async fn watched_folder_can_be_updated_and_scanned() {
         0,
         "a second scan must suppress already-stored content"
     );
+
+    let bob = common::auth::seed_actor(&state.auth, common::auth::BOB, None);
+    let bob_token = common::auth::access_token(&state.auth, &bob);
+    for (method, path, body) in [
+        (
+            axum::http::Method::PATCH,
+            "/api/imports/settings/source-location",
+            Some(serde_json::json!({ "path": folder.to_string_lossy() })),
+        ),
+        (axum::http::Method::POST, "/api/imports/scan", None),
+    ] {
+        let response = common::auth::send(&state, method, path, body, Some(&bob_token)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
     std::fs::remove_dir_all(folder).unwrap();
 }

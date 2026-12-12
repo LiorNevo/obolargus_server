@@ -6,6 +6,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use chrono::NaiveDate;
 use obolargus_core::bx_wealth::extract::spreadsheet::extract_sheet_page_bytes;
+use obolargus_core::imports::storage::display_filename;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
@@ -18,29 +19,6 @@ use crate::bx_wealth::owner::{final_owner_id, require_primary_owner};
 use crate::routes::bx_wealth::{ApiErrorBody, api_error, map_bx_error};
 
 use crate::routes::ApiResult;
-
-fn display_filename(filename: &str) -> String {
-    let chars: Vec<char> = filename.chars().collect();
-    let mut out = String::with_capacity(filename.len());
-    let mut index = 0;
-    while index < chars.len() {
-        if chars[index].is_ascii_digit() {
-            let start = index;
-            while index < chars.len() && chars[index].is_ascii_digit() {
-                index += 1;
-            }
-            if index - start >= 5 {
-                out.push_str("[account]");
-            } else {
-                out.extend(&chars[start..index]);
-            }
-        } else {
-            out.push(chars[index]);
-            index += 1;
-        }
-    }
-    out
-}
 
 #[derive(Debug, FromRow)]
 struct DocumentRow {

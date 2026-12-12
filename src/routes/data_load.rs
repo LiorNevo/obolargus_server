@@ -559,7 +559,8 @@ async fn mark_group_stopped(
     if group.owner_id != owner_id || group.status != "running" || group.ended_at.is_some() {
         return Ok(false);
     }
-    if group.started_at < chrono::Utc::now() - chrono::Duration::seconds(stale_after_seconds.max(0))
+    if group.heartbeat_at
+        < chrono::Utc::now() - chrono::Duration::seconds(stale_after_seconds.max(0))
     {
         // A dead in-process run is finalized by the stale sweep, not stopped.
         sweep_stale_groups(pool, stale_after_seconds)

@@ -118,7 +118,7 @@ pub struct AppConfig {
 
     // ---- Data Load page (spec 022) ----
     /// A running history entry older than this is labelled incomplete.
-    #[envconfig(from = "DATA_LOAD_STALE_AFTER_SECONDS", default = "7200")]
+    #[envconfig(from = "DATA_LOAD_STALE_AFTER_SECONDS", default = "86400")]
     pub data_load_stale_after_seconds: i64,
     /// Maximum identifiers in one range request.
     #[envconfig(from = "DATA_LOAD_MAX_IDENTIFIERS", default = "500")]
@@ -516,7 +516,7 @@ impl Default for AppConfig {
             temporal_ingest_max_queue: 10_000,
             temporal_partition_ahead_months: 2,
             temporal_price_source_policy: "priority".to_string(),
-            data_load_stale_after_seconds: 7_200,
+            data_load_stale_after_seconds: 86_400,
             data_load_max_identifiers: 500,
             data_load_max_range_days: 1_826,
             data_load_max_identifier_days: 100_000,

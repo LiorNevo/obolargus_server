@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::AuthUser;
-use crate::bx_wealth::owner::require_primary_owner;
+use crate::bx_wealth::owner::{require_primary_owner, staging_owner_id};
 use crate::routes::bx_wealth::{ApiErrorBody, Pagination, api_error, map_bx_error};
 
 use crate::routes::ApiResult;
@@ -40,7 +40,7 @@ pub async fn list_datasets(
 ) -> ApiResult<Value> {
     let pool = require_pool(&state)?;
     require_primary_owner(&state, &auth).map_err(map_bx_error)?;
-    let datasets = staging::list_staged_datasets(pool, &auth.owner_id, None)
+    let datasets = staging::list_staged_datasets(pool, &staging_owner_id(&state, &auth), None)
         .await
         .map_err(map_bx_error)?;
     Ok(Json(json!({

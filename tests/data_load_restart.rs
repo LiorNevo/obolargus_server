@@ -124,7 +124,7 @@ async fn progress_applies_the_stale_cutoff_without_a_restart() {
         return;
     };
     let stale =
-        GroupFixture::running(2).started_at(chrono::Utc::now() - chrono::Duration::hours(3));
+        GroupFixture::running(2).started_at(chrono::Utc::now() - chrono::Duration::hours(25));
     stale.insert(&pool).await;
     insert_child(&pool, &stale, stale.from, true, false).await;
     insert_child(
@@ -155,4 +155,58 @@ async fn progress_applies_the_stale_cutoff_without_a_restart() {
     assert!(stored.2.is_some());
 
     cleanup_group(&pool, stale.id).await;
+}
+
+#[tokio::test]
+async fn progress_keeps_a_group_with_a_recent_heartbeat_running() {
+    let Some(pool) = migrated_pool().await else {
+        eprintln!("SKIPPED: no test database configured");
+        return;
+    };
+    let live =
+        GroupFixture::running(2).started_at(chrono::Utc::now() - chrono::Duration::hours(25));
+    live.insert(&pool).await;
+    sqlx::query("UPDATE load_range_groups SET heartbeat_at = NOW() WHERE id = $1")
+        .bind(live.id)
+        .execute(&pool)
+        .await
+        .expect("recent heartbeat");
+    insert_child(&pool, &live, live.from, true, false).await;
+    insert_child(
+        &pool,
+        &live,
+        live.from + chrono::Duration::days(1),
+        false,
+        false,
+    )
+    .await;
+
+    let response = send(
+        state_with(Some(pool.clone()), None),
+        "GET",
+        &format!("/api/data-load/history/groups/{}/progress", live.id),
+        None,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert_eq!(response.body["status"], "running");
+
+    let running = send(
+        state_with(Some(pool.clone()), None),
+        "GET",
+        "/api/data-load/history?status=running",
+        None,
+    )
+    .await;
+    assert_eq!(running.status, StatusCode::OK, "{}", running.body);
+    assert!(
+        running.body["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|entry| entry["entry_id"] == live.id.to_string()),
+        "a live group must stay in the running filter"
+    );
+
+    cleanup_group(&pool, live.id).await;
 }

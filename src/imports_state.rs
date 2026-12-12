@@ -1,5 +1,6 @@
 //! Runtime state for the document-import platform.
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use obolargus_core::imports::adapter::AdapterRegistry;
@@ -7,6 +8,37 @@ use obolargus_core::imports::detect::UploadLimits;
 use obolargus_core::imports::storage::StorageConfig;
 
 use crate::config::AppConfig;
+
+/// Cache the age identity by path so repeated import requests do not re-read
+/// the secret from disk.
+static IDENTITY_CACHE: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn read_identity(path: &str) -> String {
+    if path.trim().is_empty() {
+        return String::new();
+    }
+    if let Some(value) = IDENTITY_CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(path).cloned())
+    {
+        return value;
+    }
+    match std::fs::read_to_string(path) {
+        Ok(value) => {
+            let value = value.trim().to_string();
+            if let Ok(mut cache) = IDENTITY_CACHE.lock() {
+                cache.insert(path.to_string(), value.clone());
+            }
+            value
+        }
+        Err(error) => {
+            tracing::warn!(%path, %error, "could not read import age identity file");
+            String::new()
+        }
+    }
+}
 
 /// Process-wide import runtime.
 pub struct ImportRuntime {
@@ -19,13 +51,7 @@ pub struct ImportRuntime {
 impl ImportRuntime {
     /// Build from configuration.
     pub fn from_config(config: &AppConfig) -> Self {
-        let identity = if config.import_age_identity_file.trim().is_empty() {
-            String::new()
-        } else {
-            std::fs::read_to_string(config.import_age_identity_file.trim())
-                .map(|value| value.trim().to_string())
-                .unwrap_or_default()
-        };
+        let identity = read_identity(config.import_age_identity_file.trim());
         let allowed_mime_types = config
             .import_allowed_mime_types
             .split(',')

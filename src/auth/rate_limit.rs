@@ -16,6 +16,15 @@ struct Window {
     started_at: Instant,
 }
 
+/// Only scan the map for expired keys once it reaches this size.
+const PRUNE_THRESHOLD: usize = 1024;
+
+fn prune_expired(windows: &mut HashMap<String, Window>, now: Instant, window: Duration) {
+    if windows.len() >= PRUNE_THRESHOLD {
+        windows.retain(|_, entry| now.duration_since(entry.started_at) < window);
+    }
+}
+
 /// A fixed-window limiter keyed by an arbitrary string.
 pub struct RateLimiter {
     limit: u32,
@@ -79,6 +88,7 @@ impl RateLimiter {
                 None
             }
             None => {
+                prune_expired(&mut windows, now, self.window);
                 windows.insert(
                     key.to_string(),
                     Window {
@@ -106,6 +116,7 @@ impl RateLimiter {
                 window.started_at = now;
             }
             None => {
+                prune_expired(&mut windows, now, self.window);
                 windows.insert(
                     key.to_string(),
                     Window {
@@ -122,6 +133,14 @@ impl RateLimiter {
         if let Ok(mut windows) = self.windows.lock() {
             windows.remove(key);
         }
+    }
+
+    #[cfg(test)]
+    fn tracked_keys(&self) -> usize {
+        self.windows
+            .lock()
+            .map(|windows| windows.len())
+            .unwrap_or(0)
     }
 }
 
@@ -176,5 +195,16 @@ mod tests {
     fn retry_after_is_at_least_one_second() {
         assert_eq!(retry_after_seconds(Duration::from_millis(10)), 1);
         assert_eq!(retry_after_seconds(Duration::from_secs(3)), 3);
+    }
+
+    #[tokio::test]
+    async fn expired_windows_are_pruned_before_the_map_grows() {
+        let limiter = RateLimiter::new(1, Duration::from_millis(10));
+        for index in 0..=PRUNE_THRESHOLD {
+            limiter.record(&format!("client-{index}"));
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        limiter.record("fresh-client");
+        assert_eq!(limiter.tracked_keys(), 1);
     }
 }

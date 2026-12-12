@@ -18,6 +18,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use obolargus_core::temporal::facts::read::{
@@ -165,20 +166,26 @@ pub async fn list_fact_types(State(state): State<AppState>) -> Response {
         );
     };
 
+    let mut supported: HashMap<String, Vec<String>> = HashMap::new();
+    let rows: Vec<(String, String)> = match sqlx::query_as(
+        "SELECT fact_type, source_id FROM data_source_fact_types
+         ORDER BY fact_type, source_id",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            return error_response(&TemporalError::Infrastructure(error));
+        }
+    };
+    for (fact_type, source_id) in rows {
+        supported.entry(fact_type).or_default().push(source_id);
+    }
+
     let mut fact_types = Vec::new();
     for def in obolargus_core::temporal::catalog::fact_catalog() {
-        let supported_by_sources: Vec<String> = match sqlx::query_scalar(
-            "SELECT source_id FROM data_source_fact_types WHERE fact_type = $1 ORDER BY source_id",
-        )
-        .bind(def.fact_type)
-        .fetch_all(pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                return error_response(&TemporalError::Infrastructure(error));
-            }
-        };
+        let supported_by_sources = supported.remove(def.fact_type).unwrap_or_default();
 
         fact_types.push(FactTypeBody {
             fact_type: def.fact_type.to_string(),
