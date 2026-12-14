@@ -206,8 +206,7 @@ async fn render_tool_creates_a_surface_and_projects_it() {
         .and(wiremock::matchers::path("/v1/chat/completions"))
         .respond_with(
             wiremock::ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(first),
+                .set_body_raw(first.as_bytes().to_vec(), "text/event-stream"),
         )
         .up_to_n_times(1)
         .mount(&provider)
@@ -221,8 +220,7 @@ async fn render_tool_creates_a_surface_and_projects_it() {
         .and(wiremock::matchers::path("/v1/chat/completions"))
         .respond_with(
             wiremock::ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(second),
+                .set_body_raw(second.as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;

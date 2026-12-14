@@ -53,8 +53,7 @@ async fn send_message_streams_and_persists_an_answer() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(stream),
+                .set_body_raw(stream.as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&server)
         .await;

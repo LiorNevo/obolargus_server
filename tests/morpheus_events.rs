@@ -31,12 +31,15 @@ async fn turn_stream_emits_snapshot_and_end() {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+            ResponseTemplate::new(200).set_body_raw(
+                concat!(
                     "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from Morpheus.\"}}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                )
+                .as_bytes()
+                .to_vec(),
+                "text/event-stream",
+            ),
         )
         .mount(&provider)
         .await;

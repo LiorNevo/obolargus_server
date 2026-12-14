@@ -247,10 +247,8 @@ async fn a_large_context_compacts_automatically_before_the_provider_call() {
         .and(wiremock::matchers::body_partial_json(json!({ "stream": true })))
         .respond_with(
             wiremock::ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Answer after compaction.\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Answer after compaction.\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;
@@ -398,10 +396,8 @@ async fn a_provider_overflow_recovers_once_with_an_overflow_checkpoint() {
         .and(wiremock::matchers::body_partial_json(json!({ "stream": true })))
         .respond_with(
             wiremock::ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Recovered.\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Recovered.\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;

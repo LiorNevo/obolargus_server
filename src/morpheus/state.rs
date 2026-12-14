@@ -16,7 +16,7 @@ use obolargus_core::morpheus::tools::ToolCatalog;
 
 use crate::auth::rate_limit::RateLimiter;
 use crate::config::AppConfig;
-use crate::morpheus::provider::OmniRouteClient;
+use crate::morpheus::runtime::RigRuntime;
 
 /// Cached provider availability.
 #[derive(Debug, Clone)]
@@ -47,8 +47,8 @@ pub struct MorpheusState {
     pub sse_streams: AtomicU32,
     /// Cached provider health.
     pub health: Mutex<Option<HealthSnapshot>>,
-    /// Provider client.
-    pub provider: OmniRouteClient,
+    /// Rig-backed agent runtime.
+    pub provider: RigRuntime,
     /// Per-actor message send limiter.
     pub send_limiter: RateLimiter,
 }
@@ -86,7 +86,7 @@ impl MorpheusState {
                 config.morpheus_send_rate_limit_per_minute,
                 Duration::from_secs(60),
             ),
-            provider: OmniRouteClient::new(config)?,
+            provider: RigRuntime::new(config)?,
         })
     }
 

@@ -16,6 +16,8 @@ use obolargus_core::market_data::load::{
 };
 use obolargus_core::market_data::types::{LatestBarRequest, TypedIdentifier};
 use obolargus_core::morpheus::error::{ErrorCode, MorpheusError};
+use obolargus_core::morpheus::surfaces::SurfaceCatalog;
+use obolargus_core::morpheus::tools::ToolCatalog;
 
 use crate::AppState;
 
@@ -28,6 +30,145 @@ pub struct ToolOutcome {
     pub data: Value,
     /// Whether the data was truncated.
     pub truncated: bool,
+}
+
+/// Builds the OpenAI tool array from the catalog.
+pub fn tools_payload(catalog: &ToolCatalog) -> Value {
+    let items: Vec<Value> = catalog
+        .specs()
+        .iter()
+        .map(|spec| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": spec.id.replace('.', "__"),
+                    "description": format!("{} ({})", spec.description, spec.display_name),
+                    "parameters": spec.parameters,
+                }
+            })
+        })
+        .collect();
+    Value::Array(items)
+}
+
+/// Adds the synthetic skill-load tool when the turn has a catalog.
+pub fn add_skill_tool(tools: &mut Value) {
+    if let Some(items) = tools.as_array_mut() {
+        items.push(json!({
+            "type": "function",
+            "function": {
+                "name": "skill__load",
+                "description": "Load the full body of one enabled skill by its exact catalog name. Use only when the skill applies to the current request.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "minLength": 1, "maxLength": 64}
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            }
+        }));
+    }
+}
+
+/// Adds the presentation-only surface tools to the provider payload.
+pub fn tools_payload_with_surfaces(catalog: &ToolCatalog, surfaces: &SurfaceCatalog) -> Value {
+    let mut items = tools_payload(catalog)
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if surfaces.enabled_count() == 0 {
+        return Value::Array(items);
+    }
+    items.push(json!({
+        "type": "function",
+        "function": {
+            "name": "ui__render_surface",
+            "description": "Render an interactive surface from the component catalog. Write {{surface:<key>}} on its own line in the answer. Presentation only; no approval and no workspace write.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "minLength": 1, "maxLength": 40},
+                    "surface_id": {"type": "string"},
+                    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "components": {"type": "array", "minItems": 1, "maxItems": 80, "items": {"type": "object"}},
+                    "data": {"type": "object"},
+                    "actions": {"type": "array", "maxItems": 8, "items": {"type": "object"}},
+                    "placement": {"type": "string", "enum": ["inline", "replace"]}
+                },
+                "required": ["title", "components"],
+                "additionalProperties": false
+            }
+        }
+    }));
+    items.push(json!({
+        "type": "function",
+        "function": {
+            "name": "ui__describe_component",
+            "description": "Return the catalog profile for one surface component so you can use its props and actions correctly.",
+            "parameters": {
+                "type": "object",
+                "properties": {"type": {"type": "string", "minLength": 1, "maxLength": 80}},
+                "required": ["type"],
+                "additionalProperties": false
+            }
+        }
+    }));
+    items.push(json!({
+        "type": "function",
+        "function": {
+            "name": "ui__remove_surface",
+            "description": "Withdraw a surface you previously rendered.",
+            "parameters": {
+                "type": "object",
+                "properties": {"surface_id": {"type": "string"}},
+                "required": ["surface_id"],
+                "additionalProperties": false
+            }
+        }
+    }));
+    Value::Array(items)
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    #[test]
+    fn tools_payload_uses_openai_function_names() {
+        let catalog = ToolCatalog::new(&[]).expect("catalog");
+        let payload = tools_payload(&catalog);
+        let items = payload.as_array().expect("array");
+        assert!(!items.is_empty());
+        for item in items {
+            assert_eq!(item["type"], "function");
+            let name = item["function"]["name"].as_str().expect("name");
+            assert!(!name.contains('.'));
+            assert!(item["function"]["parameters"].is_object());
+        }
+    }
+
+    #[test]
+    fn surface_tools_are_presentation_only_and_present() {
+        let catalog = ToolCatalog::new(&[]).expect("catalog");
+        let surfaces = SurfaceCatalog::load(
+            "",
+            "all",
+            obolargus_core::morpheus::surfaces::SurfaceLimits::default(),
+        )
+        .expect("surfaces");
+        let payload = tools_payload_with_surfaces(&catalog, &surfaces);
+        let names: Vec<&str> = payload
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(|item| item["function"]["name"].as_str())
+            .collect();
+        assert!(names.contains(&"ui__render_surface"));
+        assert!(names.contains(&"ui__describe_component"));
+        assert!(names.contains(&"ui__remove_surface"));
+    }
 }
 
 /// Executes one validated tool call.

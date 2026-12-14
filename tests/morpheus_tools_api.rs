@@ -42,12 +42,11 @@ async fn tool_call_waits_for_approval_then_completes() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"assets__search\",\"arguments\":\"{\\\"query\\\":\\\"AAPL\\\"}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .up_to_n_times(1)
         .mount(&provider)
@@ -56,11 +55,10 @@ async fn tool_call_waits_for_approval_then_completes() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"content\":\"I searched the catalog.\"}}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;

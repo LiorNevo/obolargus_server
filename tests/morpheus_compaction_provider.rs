@@ -1,13 +1,18 @@
 //! Provider behavior used by compaction and overflow recovery.
 
+use futures::StreamExt;
 use serde_json::json;
 
 use obolargus_core::morpheus::error::ErrorCode;
 use obolargus_core::morpheus::usage::parse_usage;
 use obolargus_server::config::AppConfig;
 use obolargus_server::morpheus::compaction::OVERFLOW_TARGETS;
-use obolargus_server::morpheus::provider::{OmniRouteClient, is_context_overflow};
-use obolargus_server::morpheus::stream::{SseDecoder, StreamEvent};
+use obolargus_server::morpheus::rig_errors::is_context_overflow;
+use obolargus_server::morpheus::rig_stream::StreamEvent;
+use obolargus_server::morpheus::runtime::RigRuntime;
+
+#[path = "morpheus_rig_common.rs"]
+mod fixtures;
 
 fn config(base: &str) -> AppConfig {
     AppConfig {
@@ -62,8 +67,8 @@ async fn complete_returns_text_and_usage() {
         .mount(&server)
         .await;
 
-    let client = OmniRouteClient::new(&config(&server.uri())).expect("client");
-    let completion = client
+    let runtime = RigRuntime::new(&config(&server.uri())).expect("runtime");
+    let completion = runtime
         .complete(&json!([{"role": "system", "content": "summarize"}]), 500)
         .await
         .expect("completion");
@@ -84,8 +89,8 @@ async fn an_empty_summary_is_a_provider_error() {
         })))
         .mount(&server)
         .await;
-    let client = OmniRouteClient::new(&config(&server.uri())).expect("client");
-    let error = client
+    let runtime = RigRuntime::new(&config(&server.uri())).expect("runtime");
+    let error = runtime
         .complete(&json!([{"role": "system", "content": "x"}]), 100)
         .await
         .expect_err("empty");
@@ -111,12 +116,21 @@ fn overflow_classification_matches_common_provider_messages() {
     assert!(!is_context_overflow(&unrelated));
 }
 
-#[test]
-fn streaming_usage_is_normalized() {
-    let mut decoder = SseDecoder::new();
-    let events = decoder.push(
-        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
-    );
+#[tokio::test]
+async fn streaming_usage_is_normalized() {
+    let server = wiremock::MockServer::start().await;
+    fixtures::mock_chat_completions(
+        &server,
+        200,
+        format!("{}{}", fixtures::sse_usage(10, 2), fixtures::sse_done()),
+    )
+    .await;
+    let runtime = RigRuntime::new(&fixtures::config(&server.uri())).expect("runtime");
+    let events: Vec<_> = runtime
+        .chat(&json!([{"role": "user", "content": "hi"}]), None, false)
+        .expect("chat")
+        .collect()
+        .await;
     let usage = events
         .into_iter()
         .find_map(|event| match event.expect("event") {

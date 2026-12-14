@@ -148,11 +148,12 @@ async fn attached_skills_are_snapshotted_and_kept_out_of_views() {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+            ResponseTemplate::new(200).set_body_raw(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: [DONE]\n\n"
+                    .as_bytes()
+                    .to_vec(),
+                "text/event-stream",
+            ),
         )
         .mount(&provider)
         .await;
@@ -238,12 +239,11 @@ async fn automatic_skill_load_pauses_and_resumes_with_the_body() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_skill\",\"function\":{\"name\":\"skill__load\",\"arguments\":\"{\\\"name\\\":\\\"market-review\\\"}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .up_to_n_times(1)
         .mount(&provider)
@@ -252,10 +252,8 @@ async fn automatic_skill_load_pauses_and_resumes_with_the_body() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Skill applied.\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Skill applied.\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;
@@ -358,12 +356,11 @@ async fn an_unanswered_skill_times_out_and_the_turn_continues() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_skill\",\"function\":{\"name\":\"skill__load\",\"arguments\":\"{\\\"name\\\":\\\"market-review\\\"}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .up_to_n_times(1)
         .mount(&provider)
@@ -372,10 +369,8 @@ async fn an_unanswered_skill_times_out_and_the_turn_continues() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Continued without the skill.\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Continued without the skill.\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;

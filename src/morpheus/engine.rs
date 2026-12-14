@@ -24,11 +24,10 @@ use obolargus_core::morpheus::usage::{estimate_messages, parse_usage};
 
 use crate::AppState;
 use crate::morpheus::compaction;
-use crate::morpheus::provider::{
-    add_skill_tool, is_context_overflow, tools_payload, tools_payload_with_surfaces,
-};
-use crate::morpheus::stream::{SseDecoder, StreamEvent, ToolCallDelta};
+use crate::morpheus::rig_errors::is_context_overflow;
+use crate::morpheus::rig_stream::{StreamEvent, ToolCallDelta};
 use crate::morpheus::surfaces as surface_tools;
+use crate::morpheus::tools::{add_skill_tool, tools_payload, tools_payload_with_surfaces};
 
 #[derive(Debug, Default, Clone)]
 struct AccumulatedTool {
@@ -225,15 +224,132 @@ async fn drive(
         {
             add_skill_tool(&mut tools);
         }
+        let proposed: Vec<AccumulatedTool>;
         let mut overflow_attempts = 0_u32;
-        let response = loop {
+        'provider: loop {
             match state
                 .morpheus
                 .provider
                 .chat(&messages, Some(tools.clone()), false)
-                .await
             {
-                Ok(response) => break response,
+                Ok(response) => {
+                    let mut stream = response;
+                    let mut buffer = String::new();
+                    let mut calls: Vec<AccumulatedTool> = Vec::new();
+                    let mut last_flush = Instant::now();
+                    let flush_every =
+                        Duration::from_millis(config.morpheus_stream_flush_ms.max(50));
+                    let idle = Duration::from_secs(config.morpheus_idle_timeout_seconds.max(1));
+                    let max_bytes = config.morpheus_max_answer_bytes;
+                    let mut finished = false;
+                    let mut usage_event: Option<Value> = None;
+
+                    persistence::increment_turn_provider_calls(pool, turn_id).await?;
+                    state.morpheus.set_health(true, None);
+                    persistence::set_message_status(
+                        pool,
+                        agent.id,
+                        MessageStatus::Streaming.as_str(),
+                        None,
+                        None,
+                    )
+                    .await?;
+
+                    while !finished {
+                        if token.is_cancelled() {
+                            flush(pool, agent.id, &mut buffer).await?;
+                            return finish_stopped(pool, turn_id).await;
+                        }
+                        let next = match timeout(idle, stream.next()).await {
+                            Ok(next) => next,
+                            Err(_) => {
+                                flush(pool, agent.id, &mut buffer).await?;
+                                return Err(MorpheusError::provider(
+                                    ErrorCode::ProviderTimeout,
+                                    "provider idle timeout",
+                                ));
+                            }
+                        };
+                        let Some(chunk) = next else {
+                            break;
+                        };
+                        // Rig streams lazily, so a provider rejection arrives
+                        // in-band. An overflow re-runs the request against the
+                        // compacted context instead of failing the turn.
+                        let event = match chunk {
+                            Ok(event) => event,
+                            Err(error)
+                                if is_context_overflow(&error)
+                                    && config.morpheus_compaction_enabled
+                                    && config.morpheus_compaction_auto
+                                    && overflow_attempts
+                                        < config.morpheus_compaction_max_attempts =>
+                            {
+                                overflow_attempts += 1;
+                                flush(pool, agent.id, &mut buffer).await?;
+                                let _ = compaction::compact_overflow(
+                                    state,
+                                    pool,
+                                    turn_id,
+                                    turn.conversation_id,
+                                    user.seq,
+                                    estimate,
+                                )
+                                .await?;
+                                messages =
+                                    build_provider_messages(state, pool, &turn, &user, &agent)
+                                        .await?;
+                                continue 'provider;
+                            }
+                            Err(error) => {
+                                flush(pool, agent.id, &mut buffer).await?;
+                                return Err(error);
+                            }
+                        };
+                        match event {
+                            StreamEvent::Content(text) => {
+                                buffer.push_str(&text);
+                                if buffer.len() > max_bytes {
+                                    let mut end = max_bytes;
+                                    while end > 0 && !buffer.is_char_boundary(end) {
+                                        end -= 1;
+                                    }
+                                    buffer.truncate(end);
+                                    flush(pool, agent.id, &mut buffer).await?;
+                                    return finish_limit(pool, &turn, "answer_bytes").await;
+                                }
+                            }
+                            StreamEvent::ToolCall(delta) => {
+                                accumulate_tool(&mut calls, delta);
+                            }
+                            StreamEvent::FinishReason(_) => finished = true,
+                            StreamEvent::Done => break,
+                            StreamEvent::Usage(value) => usage_event = Some(value),
+                        }
+                        if last_flush.elapsed() >= flush_every {
+                            flush(pool, agent.id, &mut buffer).await?;
+                            last_flush = Instant::now();
+                        }
+                    }
+                    flush(pool, agent.id, &mut buffer).await?;
+                    if let Some(raw) = usage_event
+                        && let Some(parsed) = parse_usage(&raw)
+                    {
+                        let _ = persistence::insert_usage(
+                            pool,
+                            turn.conversation_id,
+                            turn.id,
+                            agent.id,
+                            turn.provider_calls + 1,
+                            &config.morpheus_model,
+                            parsed,
+                            raw,
+                        )
+                        .await;
+                    }
+                    proposed = calls;
+                    break 'provider;
+                }
                 Err(error)
                     if is_context_overflow(&error)
                         && config.morpheus_compaction_enabled
@@ -254,97 +370,9 @@ async fn drive(
                 }
                 Err(error) => return Err(error),
             }
-        };
-        persistence::increment_turn_provider_calls(pool, turn_id).await?;
-        state.morpheus.set_health(true, None);
-        persistence::set_message_status(
-            pool,
-            agent.id,
-            MessageStatus::Streaming.as_str(),
-            None,
-            None,
-        )
-        .await?;
-
-        let mut decoder = SseDecoder::new();
-        let mut stream = response.bytes_stream();
-        let mut buffer = String::new();
-        let mut tools: Vec<AccumulatedTool> = Vec::new();
-        let mut last_flush = Instant::now();
-        let flush_every = Duration::from_millis(config.morpheus_stream_flush_ms.max(50));
-        let idle = Duration::from_secs(config.morpheus_idle_timeout_seconds.max(1));
-        let max_bytes = config.morpheus_max_answer_bytes;
-        let mut finished = false;
-        let mut usage_event: Option<Value> = None;
-
-        while !finished {
-            if token.is_cancelled() {
-                flush(pool, agent.id, &mut buffer).await?;
-                return finish_stopped(pool, turn_id).await;
-            }
-            let next = match timeout(idle, stream.next()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    flush(pool, agent.id, &mut buffer).await?;
-                    return Err(MorpheusError::provider(
-                        ErrorCode::ProviderTimeout,
-                        "provider idle timeout",
-                    ));
-                }
-            };
-            let Some(chunk) = next else {
-                break;
-            };
-            let chunk = chunk.map_err(|error| {
-                MorpheusError::provider(ErrorCode::ProviderUnavailable, error.to_string())
-            })?;
-            for event in decoder.push(&chunk) {
-                match event? {
-                    StreamEvent::Content(text) => {
-                        buffer.push_str(&text);
-                        if buffer.len() > max_bytes {
-                            let mut end = max_bytes;
-                            while end > 0 && !buffer.is_char_boundary(end) {
-                                end -= 1;
-                            }
-                            buffer.truncate(end);
-                            flush(pool, agent.id, &mut buffer).await?;
-                            return finish_limit(pool, &turn, "answer_bytes").await;
-                        }
-                    }
-                    StreamEvent::ToolCall(delta) => {
-                        accumulate_tool(&mut tools, delta);
-                    }
-                    StreamEvent::FinishReason(_) | StreamEvent::Done => {
-                        finished = true;
-                        break;
-                    }
-                    StreamEvent::Usage(value) => usage_event = Some(value),
-                }
-            }
-            if last_flush.elapsed() >= flush_every {
-                flush(pool, agent.id, &mut buffer).await?;
-                last_flush = Instant::now();
-            }
-        }
-        flush(pool, agent.id, &mut buffer).await?;
-        if let Some(raw) = usage_event
-            && let Some(parsed) = parse_usage(&raw)
-        {
-            let _ = persistence::insert_usage(
-                pool,
-                turn.conversation_id,
-                turn.id,
-                agent.id,
-                turn.provider_calls + 1,
-                &config.morpheus_model,
-                parsed,
-                raw,
-            )
-            .await;
         }
 
-        if tools.is_empty() {
+        if proposed.is_empty() {
             persistence::set_message_status(
                 pool,
                 agent.id,
@@ -372,7 +400,7 @@ async fn drive(
         // A tool-call response can carry text; preserve it when a surface
         // render is present because the text carries the anchor. Workspace-only
         // tool responses keep the existing clear-text behavior.
-        let surface_rendered = handle_tool_calls(state, pool, &turn, &tools).await?;
+        let surface_rendered = handle_tool_calls(state, pool, &turn, &proposed).await?;
         if !surface_rendered && !agent.content.is_empty() {
             persistence::set_message_content(pool, agent.id, "").await?;
         }

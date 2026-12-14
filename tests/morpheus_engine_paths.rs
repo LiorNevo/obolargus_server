@@ -132,9 +132,7 @@ async fn oversized_answers_stop_at_the_configured_byte_limit() {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(body),
+            ResponseTemplate::new(200).set_body_raw(body.as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;
@@ -155,8 +153,12 @@ async fn stopping_a_live_turn_keeps_the_partial_answer() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"Partial\"}}]}\n\n")
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Partial\"}}]}\n\n"
+                        .as_bytes()
+                        .to_vec(),
+                    "text/event-stream",
+                )
                 .set_delay(std::time::Duration::from_secs(5)),
         )
         .mount(&provider)
@@ -190,12 +192,11 @@ async fn an_unavailable_skill_name_returns_a_tool_result_and_continues() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_missing\",\"function\":{\"name\":\"skill__load\",\"arguments\":\"{\\\"name\\\":\\\"missing-skill\\\"}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .up_to_n_times(1)
         .mount(&provider)
@@ -204,10 +205,8 @@ async fn an_unavailable_skill_name_returns_a_tool_result_and_continues() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Continued.\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+                .set_body_raw(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Continued.\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;
@@ -235,12 +234,11 @@ async fn the_react_step_limit_ends_the_turn() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_surface\",\"function\":{\"name\":\"ui__render_surface\",\"arguments\":\"{\\\"key\\\":\\\"limit\\\",\\\"title\\\":\\\"Limit\\\",\\\"components\\\":[{\\\"id\\\":\\\"root\\\",\\\"type\\\":\\\"SurfaceCard\\\"}]}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;
@@ -264,12 +262,11 @@ async fn the_provider_call_limit_ends_the_turn() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_surface\",\"function\":{\"name\":\"ui__render_surface\",\"arguments\":\"{\\\"key\\\":\\\"limit\\\",\\\"title\\\":\\\"Limit\\\",\\\"components\\\":[{\\\"id\\\":\\\"root\\\",\\\"type\\\":\\\"SurfaceCard\\\"}]}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .mount(&provider)
         .await;
@@ -293,13 +290,12 @@ async fn a_second_skill_load_in_one_response_is_rejected() {
         .and(path("/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(concat!(
+                .set_body_raw(concat!(
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"name\":\"skill__load\",\"arguments\":\"{\\\"name\\\":\\\"market-review\\\"}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"function\":{\"name\":\"skill__load\",\"arguments\":\"{\\\"name\\\":\\\"market-review\\\"}\"}}]}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
                     "data: [DONE]\n\n"
-                )),
+                ).as_bytes().to_vec(), "text/event-stream"),
         )
         .up_to_n_times(1)
         .mount(&provider)
@@ -307,11 +303,12 @@ async fn a_second_skill_load_in_one_response_is_rejected() {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n",
-                ),
+            ResponseTemplate::new(200).set_body_raw(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n"
+                    .as_bytes()
+                    .to_vec(),
+                "text/event-stream",
+            ),
         )
         .mount(&provider)
         .await;
