@@ -220,6 +220,7 @@ async fn openapi_document_is_served_as_json_with_every_registered_path() {
             "/api/morpheus/turns/{turn_id}/retry",
             "/api/morpheus/turns/{turn_id}/skill-loads/{load_id}",
             "/api/morpheus/turns/{turn_id}/stop",
+            "/api/portfolios/{portfolio_id}/transfers",
             "/health",
         ],
         "the served document must list every registered path"

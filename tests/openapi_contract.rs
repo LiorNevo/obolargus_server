@@ -178,6 +178,7 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("post", "/api/bx-wealth/datasets/{dataset_id}/exclude"),
     ("get", "/api/bx-wealth/portfolios"),
     ("get", "/api/bx-wealth/portfolios/{portfolio_id}"),
+    ("post", "/api/portfolios/{portfolio_id}/transfers"),
     ("get", "/api/bx-wealth/documents"),
     ("get", "/api/bx-wealth/documents/{document_id}"),
     ("get", "/api/bx-wealth/documents/{document_id}/content"),
@@ -283,6 +284,7 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 || tag == "automation"
                 || tag == "morpheus"
                 || tag == "bx-wealth"
+                || tag == "portfolios"
                 || tag == "imports"),
             "{method} {path} must carry a known tag"
         );

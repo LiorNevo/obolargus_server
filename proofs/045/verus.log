@@ -1,0 +1,23 @@
+Verus 0.2026.12.06.d8ac11a, vstd =0.0.0-2026-12-06-0432, Z3 4.16.0, Rust 1.100.1-x86_64-unknown-linux-gnu: OK
+Running cargo verus verify for the workspace
+    Blocking waiting for file lock on package cache
+    Checking vstd v0.0.0-2026-12-06-0432
+verification results:: 2368 verified, 0 errors
+    Checking lx_engine v1.0.0 (/home/coder/source/obolargus/lx_engine)
+    Checking obolargus_gateway v0.1.0 (/home/coder/source/obolargus/obolargus_gateway)
+verification results:: 4 verified, 0 errors
+verification results:: 0 verified, 0 errors
+verification results:: 35 verified, 0 errors
+    Checking obolargus-core v0.1.0 (/home/coder/source/obolargus/obolargus_core)
+verification results:: 3 verified, 0 errors
+    Checking obolargus-server v0.1.0 (/home/coder/source/obolargus/obolargus_server)
+verification results:: 0 verified, 0 errors
+verification results:: 0 verified, 0 errors
+verification results:: 0 verified, 0 errors
+verification results:: 0 verified, 0 errors
+verification results:: 2 verified, 0 errors
+    Checking obolargus-cli v0.1.0 (/home/coder/source/obolargus/obolargus_cli)
+verification results:: 0 verified, 0 errors
+verification results:: 4 verified, 0 errors
+verification results:: 0 verified, 0 errors
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 30s

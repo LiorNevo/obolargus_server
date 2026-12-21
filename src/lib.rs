@@ -233,6 +233,7 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::bx_wealth::datasets::exclude))
         .routes(routes!(routes::bx_wealth::portfolios::hierarchy))
         .routes(routes!(routes::bx_wealth::portfolios::detail))
+        .routes(routes!(routes::portfolio_transfers::transfer))
         .routes(routes!(routes::bx_wealth::documents::list))
         .routes(routes!(routes::bx_wealth::documents::detail))
         .routes(routes!(routes::bx_wealth::documents::content))

@@ -21,6 +21,14 @@ pub fn minutes_to_seconds(minutes: u64) -> (seconds: i64)
     }
 }
 
+/// Whether a position movement has a strictly positive quantity.
+pub fn valid_transfer_units(units: u64) -> (valid: bool)
+    ensures
+        valid == (units > 0),
+{
+    units > 0
+}
+
 } // verus!
 
 #[cfg(test)]
@@ -37,5 +45,11 @@ mod tests {
     fn saturates_instead_of_overflowing() {
         assert_eq!(minutes_to_seconds(u64::MAX), i64::MAX);
         assert_eq!(minutes_to_seconds((i64::MAX as u64) / 60 + 1), i64::MAX);
+    }
+
+    #[test]
+    fn transfer_quantity_must_be_positive() {
+        assert!(!valid_transfer_units(0));
+        assert!(valid_transfer_units(1));
     }
 }

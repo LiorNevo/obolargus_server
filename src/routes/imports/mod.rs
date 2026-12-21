@@ -1,5 +1,7 @@
 //! Generic document-import API.
 
+use std::str::FromStr;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Extension, Multipart, Path, Query, State};
@@ -420,6 +422,8 @@ pub struct MappingRequest {
     pub source_key: String,
     pub target_entity_type: String,
     pub target_entity_id: Uuid,
+    /// Optional allocation share (decimal string, 0..1) for position records.
+    pub share: Option<String>,
 }
 
 /// `POST /api/imports/{session_id}/mappings`
@@ -431,6 +435,16 @@ pub async fn mappings(
     Json(request): Json<MappingRequest>,
 ) -> ApiResult<Value> {
     let pool = require_pool(&state)?;
+    let share = match request.share.as_deref() {
+        Some(raw) => Some(rust_decimal::Decimal::from_str(raw).map_err(|_| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+                "share must be a decimal",
+            )
+        })?),
+        None => None,
+    };
     save_mapping(
         pool,
         &auth.owner_id,
@@ -439,6 +453,7 @@ pub async fn mappings(
         &request.source_key,
         &request.target_entity_type,
         request.target_entity_id,
+        share,
     )
     .await
     .map_err(map_error)?;

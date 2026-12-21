@@ -544,8 +544,14 @@ async fn hierarchy_and_detail_return_seeded_values() {
             .unwrap_or_default()
             .starts_with("397070")
     );
-    assert_eq!(body["root"]["name"], "BX Wealth — Test");
-    assert_eq!(body["root"]["children"].as_array().unwrap().len(), 2);
+    assert_eq!(body["root"]["name"], "BX Wealth Holdings");
+    assert_eq!(body["root"]["node_kind"], "holding");
+    let top_children = body["root"]["children"].as_array().unwrap();
+    assert_eq!(top_children.len(), 1);
+    assert_eq!(top_children[0]["name"], "Lior");
+    assert_eq!(top_children[0]["node_kind"], "person");
+    assert_eq!(top_children[0]["portfolio_id"], fixture.root.to_string());
+    assert_eq!(top_children[0]["children"].as_array().unwrap().len(), 2);
 
     let response = common::auth::send(
         &state,
