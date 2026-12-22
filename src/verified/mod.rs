@@ -29,6 +29,15 @@ pub fn valid_transfer_units(units: u64) -> (valid: bool)
     units > 0
 }
 
+/// Whether an MCP list page limit is within the documented `1..=200` bounds.
+#[allow(clippy::manual_range_contains)]
+pub fn valid_mcp_page_limit(limit: u64) -> (valid: bool)
+    ensures
+        valid == (1 <= limit && limit <= 200),
+{
+    1 <= limit && limit <= 200
+}
+
 } // verus!
 
 #[cfg(test)]
@@ -45,6 +54,14 @@ mod tests {
     fn saturates_instead_of_overflowing() {
         assert_eq!(minutes_to_seconds(u64::MAX), i64::MAX);
         assert_eq!(minutes_to_seconds((i64::MAX as u64) / 60 + 1), i64::MAX);
+    }
+
+    #[test]
+    fn mcp_page_limits_enforce_bounds() {
+        assert!(!valid_mcp_page_limit(0));
+        assert!(valid_mcp_page_limit(1));
+        assert!(valid_mcp_page_limit(200));
+        assert!(!valid_mcp_page_limit(201));
     }
 
     #[test]

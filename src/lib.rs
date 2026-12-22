@@ -18,6 +18,7 @@ pub mod config;
 pub mod docs;
 pub mod imports_state;
 pub mod market_data_provider;
+pub mod mcp;
 pub mod morpheus;
 pub mod routes;
 pub mod tasks;
@@ -122,7 +123,7 @@ impl AppState {
 /// interactive OpenAPI documentation surfaces.
 pub fn router(state: AppState) -> Router {
     use axum::http::Method;
-    use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+    use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName};
     use tower_http::cors::{AllowOrigin, CorsLayer};
     use tower_http::trace::TraceLayer;
 
@@ -149,12 +150,22 @@ pub fn router(state: AppState) -> Router {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([AUTHORIZATION, CONTENT_TYPE, ACCEPT]);
+        .allow_headers([
+            AUTHORIZATION,
+            CONTENT_TYPE,
+            ACCEPT,
+            HeaderName::from_static("mcp-protocol-version"),
+            HeaderName::from_static("mcp-session-id"),
+            HeaderName::from_static("last-event-id"),
+        ]);
 
     // Layer order is outermost first: CORS, then default-deny authentication,
-    // then request tracing (innermost).
+    // then request tracing (innermost). The MCP endpoint is mounted outside
+    // `api_router()` so the REST OpenAPI inventory stays unchanged; the auth
+    // middleware still wraps it because the merge happens before layering.
     api_router
         .merge(docs::swagger_routes(document))
+        .merge(mcp::router(state.clone()))
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn_with_state(
