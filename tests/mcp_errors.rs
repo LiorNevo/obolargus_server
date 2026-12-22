@@ -141,7 +141,16 @@ async fn db_backed_router_errors_are_safe_and_structured() {
     assert!(is_tool_error(&invalid, "invalid_arguments"));
 
     let forbidden = bob
-        .call_tool("bx_wealth_portfolio_hierarchy", json!({}))
+        .call_tool(
+            "portfolio_transfer_create",
+            json!({
+                "portfolio_id": uuid::Uuid::new_v4(),
+                "asset_id": uuid::Uuid::new_v4(),
+                "to_portfolio_id": uuid::Uuid::new_v4(),
+                "quantity": "1",
+                "effective_date": "2026-01-02",
+            }),
+        )
         .await;
     assert!(is_tool_error(&forbidden, "forbidden"));
     let serialized = serde_json::to_string(&forbidden).expect("serialize");

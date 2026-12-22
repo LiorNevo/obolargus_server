@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use chrono::NaiveDate;
 use obolargus_core::domain::event::{EventType, NewEvent, create_event};
 use obolargus_core::domain::id::{AssetId, DomainId, PortfolioId};
+use obolargus_core::portfolio_tree::resolve_portfolio_paths;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,6 +66,33 @@ pub async fn transfer(
         )
     })?;
     require_primary_owner(&state, &auth).map_err(map_bx_error)?;
+    let owner = crate::portfolios::tree_owner(&auth);
+    let has_tree: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM portfolio_tree_nodes WHERE owner_id = $1)")
+            .bind(&owner)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "portfolio transfer tree lookup failed");
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "infrastructure",
+                    "The position movement could not be completed.",
+                )
+            })?;
+    if has_tree {
+        let ids = [portfolio_id, request.to_portfolio_id];
+        let paths = resolve_portfolio_paths(pool, &owner, &ids)
+            .await
+            .map_err(crate::portfolios::map_error)?;
+        if !paths.contains_key(&portfolio_id) || !paths.contains_key(&request.to_portfolio_id) {
+            return Err(api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "portfolio not found in the owner tree",
+            ));
+        }
+    }
     let quantity = Decimal::from_str(&request.quantity).map_err(|_| {
         api_error(
             StatusCode::BAD_REQUEST,

@@ -708,3 +708,70 @@ async fn review_mapping_report_and_file_routes() {
         .await
         .expect("cleanup portfolio");
 }
+
+#[tokio::test]
+async fn validation_rejects_missing_subject_id_invalid_share_and_fileless_upload() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = pool().await else { return };
+    let (identity, recipient) = package::keygen();
+    let storage = StorageConfig {
+        recipient,
+        identity,
+        allowed_mime_types: vec!["text/csv".to_string()],
+        ..StorageConfig::default()
+    };
+    let (state, token, actor) = harness(pool.clone(), storage);
+    let owner = actor.to_string();
+    let session = create_session(&pool, &owner, "upload", None).await.unwrap();
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/decisions", session.id),
+        Some(serde_json::json!({
+            "subject_type": "record",
+            "decision": "approve",
+            "reason": "missing subject id"
+        })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["error"]["code"], "validation_error");
+
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/mappings", session.id),
+        Some(serde_json::json!({
+            "source_type": "position",
+            "source_key": "ABC",
+            "target_entity_type": "portfolio",
+            "target_entity_id": Uuid::new_v4(),
+            "share": "not-a-decimal"
+        })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["error"]["code"], "validation_error");
+
+    let boundary = format!("----obolargus-empty{}", SEQ.fetch_add(1, Ordering::Relaxed));
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nno file here\r\n--{boundary}--\r\n"
+    );
+    let response = common::auth::raw_send(
+        &state,
+        axum::http::Method::POST,
+        &format!("/api/imports/{}/files", session.id),
+        body.into_bytes(),
+        Some(&format!("multipart/form-data; boundary={boundary}")),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["error"]["code"], "validation_error");
+}

@@ -1,6 +1,6 @@
 //! obolargus-server: Axum REST API backend.
 //!
-//! Hosts the 132-operation REST surface, default-deny Google/JWT auth, the
+//! Hosts the 137-operation REST surface, default-deny Google/JWT auth, the
 //! market-data providers and load scheduler, the automation engine host, the
 //! Morpheus agent runtime, document imports, and the BX Wealth workspace.
 //! Design notes live in `specs/architecture/architecture.md`.
@@ -20,6 +20,7 @@ pub mod imports_state;
 pub mod market_data_provider;
 pub mod mcp;
 pub mod morpheus;
+pub mod portfolios;
 pub mod routes;
 pub mod tasks;
 pub mod verified;
@@ -224,6 +225,7 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::imports::process))
         .routes(routes!(routes::imports::detect))
         .routes(routes!(routes::imports::get_preview))
+        .routes(routes!(routes::imports::set_destination))
         .routes(routes!(routes::imports::decide))
         .routes(routes!(routes::imports::mappings))
         .routes(routes!(routes::imports::commit))
@@ -242,9 +244,11 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::bx_wealth::datasets::decide))
         .routes(routes!(routes::bx_wealth::datasets::approve))
         .routes(routes!(routes::bx_wealth::datasets::exclude))
-        .routes(routes!(routes::bx_wealth::portfolios::hierarchy))
-        .routes(routes!(routes::bx_wealth::portfolios::detail))
         .routes(routes!(routes::portfolio_transfers::transfer))
+        .routes(routes!(routes::portfolios::tree))
+        .routes(routes!(routes::portfolios::detail))
+        .routes(routes!(routes::portfolios::create))
+        .routes(routes!(routes::portfolios::update))
         .routes(routes!(routes::bx_wealth::documents::list))
         .routes(routes!(routes::bx_wealth::documents::detail))
         .routes(routes!(routes::bx_wealth::documents::content))
@@ -373,6 +377,7 @@ fn with_document_metadata(mut document: utoipa::openapi::OpenApi) -> utoipa::ope
         tag("health", "Liveness and database health"),
         tag("automation", "Low-code workflow engine"),
         tag("bx-wealth", "BX Wealth corpus and import workspace"),
+        tag("portfolios", "Unified owner-scoped portfolio tree"),
         tag("data-load", "Market-data load history and controls"),
         tag("domain", "Domain schema and bitemporal facts"),
         tag("imports", "Generic document imports"),

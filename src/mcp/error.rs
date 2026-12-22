@@ -231,3 +231,17 @@ pub fn to_json<T: serde::Serialize>(context: &str, value: &T) -> Result<Value, T
         ToolError::service_unavailable("the result could not be serialized")
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_result_includes_structured_details() {
+        let error = ToolError::validation("bad field").with_details(json!({ "field": "name" }));
+        let result = error_result(&error);
+        let payload = result.structured_content.expect("structured error");
+        assert_eq!(payload["error"]["code"], "validation_error");
+        assert_eq!(payload["error"]["details"]["field"], "name");
+    }
+}

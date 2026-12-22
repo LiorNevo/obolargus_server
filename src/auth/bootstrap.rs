@@ -237,7 +237,7 @@ async fn reassign_legacy_flows(pool: &PgPool, owner: &str) -> Result<u64, sqlx::
 
 /// Seeds the primary actor, backfills legacy ownership, and loads the cache.
 pub async fn run(pool: &PgPool, auth: &AuthState) -> Result<(), BootstrapError> {
-    if auth.settings.enabled {
+    let tree_owner = if auth.settings.enabled {
         let primary = auth
             .store
             .seed_primary(&auth.settings.primary_owner_email)
@@ -301,6 +301,22 @@ pub async fn run(pool: &PgPool, auth: &AuthState) -> Result<(), BootstrapError> 
             email = %primary.email,
             "seeded primary authentication actor"
         );
+        Some(owner)
+    } else {
+        Some(super::DEV_USER_ID.to_string())
+    };
+
+    if let Some(owner) = tree_owner {
+        obolargus_core::portfolio_tree::ensure_portfolio_tree(
+            pool,
+            &owner,
+            true,
+            chrono::Utc::now(),
+        )
+        .await
+        .map_err(|error| {
+            BootstrapError::Database(format!("portfolio tree bootstrap failed: {error}"))
+        })?;
     }
 
     let actors = auth

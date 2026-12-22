@@ -13,6 +13,7 @@ pub(crate) mod load_cancellation;
 pub mod market_data;
 pub mod morpheus;
 pub mod portfolio_transfers;
+pub mod portfolios;
 pub mod temporal;
 
 use axum::Json;

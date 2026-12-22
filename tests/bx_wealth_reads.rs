@@ -95,6 +95,14 @@ async fn reset_bx(pool: &PgPool) {
     .execute(pool)
     .await
     .expect("truncate BX reference tables");
+    sqlx::query(
+        "TRUNCATE portfolio_tree_nodes, allocation_datapoints, allocation_holdings,
+                  portfolio_allocations, temporal_facts, position_history, positions,
+                  events, portfolios CASCADE",
+    )
+    .execute(pool)
+    .await
+    .expect("reset portfolio tree tables");
 }
 
 async fn migrated_pool() -> Option<PgPool> {
@@ -518,8 +526,22 @@ fn harness(pool: PgPool) -> (AppState, String, Uuid) {
     (harness.state, token, actor.id)
 }
 
+fn find_node<'a>(roots: &'a [serde_json::Value], name: &str) -> Option<&'a serde_json::Value> {
+    for root in roots {
+        if root["name"] == name {
+            return Some(root);
+        }
+        if let Some(children) = root["children"].as_array()
+            && let Some(found) = find_node(children, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 #[tokio::test]
-async fn hierarchy_and_detail_return_seeded_values() {
+async fn unified_tree_and_detail_return_seeded_bx_values() {
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -531,7 +553,7 @@ async fn hierarchy_and_detail_return_seeded_values() {
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        "/api/bx-wealth/portfolios",
+        "/api/portfolios",
         None,
         Some(&token),
     )
@@ -540,23 +562,45 @@ async fn hierarchy_and_detail_return_seeded_values() {
     let body = common::auth::json(response).await;
     assert!(
         body["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("397070"),
+        "unexpected unified value: {body}"
+    );
+    let roots = body["roots"].as_array().expect("roots");
+    assert_eq!(roots.len(), 3);
+    let names: Vec<&str> = roots
+        .iter()
+        .map(|root| root["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(names, vec!["Nevo Family", "Ariela", "Nadav"]);
+    let bx = find_node(roots, "BX Wealth").expect("adopted BX Wealth starter");
+    assert_eq!(bx["portfolio_id"], fixture.root.to_string());
+    assert_eq!(bx["node_kind"], "starter");
+    assert_eq!(bx["path"].as_array().unwrap().len(), 2);
+    assert!(
+        bx["value"]
             .as_str()
             .unwrap_or_default()
             .starts_with("397070")
     );
-    assert_eq!(body["root"]["name"], "BX Wealth Holdings");
-    assert_eq!(body["root"]["node_kind"], "holding");
-    let top_children = body["root"]["children"].as_array().unwrap();
-    assert_eq!(top_children.len(), 1);
-    assert_eq!(top_children[0]["name"], "Lior");
-    assert_eq!(top_children[0]["node_kind"], "person");
-    assert_eq!(top_children[0]["portfolio_id"], fixture.root.to_string());
-    assert_eq!(top_children[0]["children"].as_array().unwrap().len(), 2);
+    let fund = find_node(roots, "BREP X").expect("fund node");
+    assert_eq!(fund["portfolio_id"], fixture.fund_portfolio.to_string());
+    assert_eq!(fund["node_kind"], "fund");
+    assert!(
+        fund["path"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|segment| segment["name"] == "BX Wealth")
+    );
+    let units = find_node(roots, "BX Units").expect("corporate equity node");
+    assert_eq!(units["node_kind"], "corporate_equity");
 
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        "/api/bx-wealth/portfolios?as_of=2026-10-15",
+        "/api/portfolios?as_of=2026-10-15",
         None,
         Some(&token),
     )
@@ -567,42 +611,39 @@ async fn hierarchy_and_detail_return_seeded_values() {
         body["value"]
             .as_str()
             .unwrap_or_default()
-            .starts_with("371580")
+            .starts_with("371580"),
+        "unexpected 2026-10-15 value: {body}"
     );
 
-    for portfolio in [fixture.root, fixture.strategy] {
-        let response = common::auth::send(
-            &state,
-            axum::http::Method::GET,
-            &format!("/api/bx-wealth/portfolios/{portfolio}"),
-            None,
-            Some(&token),
-        )
-        .await;
-        common::auth::assert_status(response, StatusCode::OK);
-    }
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        &format!("/api/bx-wealth/portfolios/{}", fixture.fund_portfolio),
+        &format!(
+            "/api/portfolios/{}?as_of=2026-10-15",
+            fixture.fund_portfolio
+        ),
         None,
         Some(&token),
     )
     .await;
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
+    assert_eq!(
+        body["portfolio"]["portfolio_id"],
+        fixture.fund_portfolio.to_string()
+    );
     assert!(
-        body["summary"]["value"]
+        body["portfolio"]["value"]
             .as_str()
             .unwrap_or_default()
             .starts_with("65700")
     );
-    assert_eq!(body["valuations"].as_array().unwrap().len(), 1);
+    assert_eq!(body["activity"]["valuations"].as_array().unwrap().len(), 1);
 
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        &format!("/api/bx-wealth/portfolios/{}", fixture.bx_units),
+        &format!("/api/portfolios/{}", fixture.bx_units),
         None,
         Some(&token),
     )
@@ -610,34 +651,33 @@ async fn hierarchy_and_detail_return_seeded_values() {
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
     assert!(
-        body["summary"]["value"]
+        body["portfolio"]["value"]
             .as_str()
             .unwrap_or_default()
             .starts_with("331370")
     );
-    assert_eq!(
-        body["summary"]["components"][0]["price_source"],
-        "market_price"
-    );
-    assert_eq!(body["summary"]["components"][0]["price_source_id"], "test");
-    assert_eq!(
-        body["summary"]["components"][0]["price_adjustment"],
-        "unadjusted"
-    );
+    let holding = &body["portfolio"]["holdings"][0];
+    assert_eq!(holding["price_source"], "market_price");
+    assert_eq!(holding["price_source_id"], "test");
+    assert_eq!(holding["price_adjustment"], "unadjusted");
     assert!(
-        body["summary"]["components"][0]["price"]
+        holding["price"]
             .as_str()
             .unwrap_or_default()
             .starts_with("130")
     );
-    assert_eq!(
-        body["summary"]["components"][0]["quantity_as_of"],
-        "2026-10-01"
-    );
-    assert_eq!(
-        body["summary"]["components"][0]["price_as_of"],
-        "2026-12-09"
-    );
+    assert_eq!(holding["quantity_as_of"], "2026-10-01");
+    assert_eq!(holding["price_as_of"], "2026-12-09");
+
+    // The old portfolio operations are retired.
+    for path in [
+        "/api/bx-wealth/portfolios",
+        &format!("/api/bx-wealth/portfolios/{}", fixture.fund_portfolio),
+    ] {
+        let response =
+            common::auth::send(&state, axum::http::Method::GET, path, None, Some(&token)).await;
+        common::auth::assert_status(response, StatusCode::NOT_FOUND);
+    }
 
     cleanup(&pool, &fixture).await;
 }
@@ -655,7 +695,7 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        "/api/bx-wealth/portfolios?known_as_of=2026-11-15",
+        "/api/portfolios?known_as_of=2026-11-15",
         None,
         Some(&token),
     )
@@ -666,13 +706,14 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
         body["value"]
             .as_str()
             .unwrap_or_default()
-            .starts_with("371580")
+            .starts_with("371580"),
+        "unexpected known-cutoff value: {body}"
     );
 
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        "/api/bx-wealth/portfolios?known_as_of=2026-10-01",
+        "/api/portfolios?known_as_of=2026-10-01",
         None,
         Some(&token),
     )
@@ -686,7 +727,7 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
         &state,
         axum::http::Method::GET,
         &format!(
-            "/api/bx-wealth/portfolios/{}?known_as_of=2026-11-15",
+            "/api/portfolios/{}?known_as_of=2026-11-15",
             fixture.bx_units
         ),
         None,
@@ -696,23 +737,21 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
     assert!(
-        body["summary"]["value"]
+        body["portfolio"]["value"]
             .as_str()
             .unwrap_or_default()
             .starts_with("305880")
     );
-    assert_eq!(body["summary"]["components"][0]["price_source"], "nav");
-    assert_eq!(body["summary"]["components"][0]["price_adjustment"], "none");
+    let holding = &body["portfolio"]["holdings"][0];
+    assert_eq!(holding["price_source"], "nav");
+    assert_eq!(holding["price_adjustment"], "none");
     assert!(
-        body["summary"]["components"][0]["price_source_id"]
+        holding["price_source_id"]
             .as_str()
             .unwrap_or_default()
             .starts_with("bx:")
     );
-    assert_eq!(
-        body["summary"]["components"][0]["price_as_of"],
-        "2026-10-01"
-    );
+    assert_eq!(holding["price_as_of"], "2026-10-01");
 
     for (as_of, contributions, distributions, valuations) in [
         ("2026-02-01", 0, 0, 0),
@@ -722,10 +761,7 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
         let response = common::auth::send(
             &state,
             axum::http::Method::GET,
-            &format!(
-                "/api/bx-wealth/portfolios/{}?as_of={as_of}",
-                fixture.fund_portfolio
-            ),
+            &format!("/api/portfolios/{}?as_of={as_of}", fixture.fund_portfolio),
             None,
             Some(&token),
         )
@@ -733,17 +769,17 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
         let response = common::auth::assert_status(response, StatusCode::OK);
         let body = common::auth::json(response).await;
         assert_eq!(
-            body["contributions"].as_array().unwrap().len(),
+            body["activity"]["contributions"].as_array().unwrap().len(),
             contributions,
             "contributions at {as_of}"
         );
         assert_eq!(
-            body["distributions"].as_array().unwrap().len(),
+            body["activity"]["distributions"].as_array().unwrap().len(),
             distributions,
             "distributions at {as_of}"
         );
         assert_eq!(
-            body["valuations"].as_array().unwrap().len(),
+            body["activity"]["valuations"].as_array().unwrap().len(),
             valuations,
             "valuations at {as_of}"
         );
@@ -753,7 +789,7 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
         &state,
         axum::http::Method::GET,
         &format!(
-            "/api/bx-wealth/portfolios/{}?as_of=2026-03-01&known_as_of=2026-10-01",
+            "/api/portfolios/{}?as_of=2026-03-01&known_as_of=2026-10-01",
             fixture.fund_portfolio
         ),
         None,
@@ -762,9 +798,19 @@ async fn known_as_of_and_activity_filters_follow_the_selected_cutoffs() {
     .await;
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
-    assert!(body["contributions"].as_array().unwrap().is_empty());
-    assert!(body["distributions"].as_array().unwrap().is_empty());
-    assert!(body["summary"]["value"].is_null());
+    assert!(
+        body["activity"]["contributions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        body["activity"]["distributions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(body["portfolio"]["value"].is_null());
 
     cleanup(&pool, &fixture).await;
 }
@@ -780,8 +826,8 @@ async fn temporal_validation_and_missing_periods_are_explicit() {
     let (state, token, _actor) = harness(pool.clone());
 
     for path in [
-        "/api/bx-wealth/portfolios?as_of=not-a-date",
-        "/api/bx-wealth/portfolios?known_as_of=not-a-date",
+        "/api/portfolios?as_of=not-a-date",
+        "/api/portfolios?known_as_of=not-a-date",
     ] {
         let response =
             common::auth::send(&state, axum::http::Method::GET, path, None, Some(&token)).await;
@@ -793,7 +839,7 @@ async fn temporal_validation_and_missing_periods_are_explicit() {
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        "/api/bx-wealth/portfolios/00000000-0000-4000-8000-000000000000",
+        "/api/portfolios/00000000-0000-4000-8000-000000000000",
         None,
         Some(&token),
     )
@@ -803,7 +849,7 @@ async fn temporal_validation_and_missing_periods_are_explicit() {
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
-        "/api/bx-wealth/portfolios?as_of=2025-01-01",
+        "/api/portfolios?as_of=2025-01-01",
         None,
         Some(&token),
     )
@@ -812,12 +858,13 @@ async fn temporal_validation_and_missing_periods_are_explicit() {
     let body = common::auth::json(response).await;
     assert!(body["value"].is_null());
     assert_eq!(body["coverage"], "none");
+    assert_eq!(body["roots"].as_array().unwrap().len(), 3);
 
     let response = common::auth::send(
         &state,
         axum::http::Method::GET,
         &format!(
-            "/api/bx-wealth/portfolios/{}?as_of=2027-06-15",
+            "/api/portfolios/{}?as_of=2027-06-15",
             fixture.fund_portfolio
         ),
         None,
@@ -827,7 +874,7 @@ async fn temporal_validation_and_missing_periods_are_explicit() {
     let response = common::auth::assert_status(response, StatusCode::OK);
     let body = common::auth::json(response).await;
     assert_eq!(
-        body["missing_periods"],
+        body["activity"]["missing_periods"],
         serde_json::json!(["2026-12-31", "2027-03-31"])
     );
 
@@ -843,6 +890,15 @@ async fn documents_tax_and_migrations_are_readable() {
     reset_bx(&pool).await;
     let fixture = seed(&pool).await;
     let (state, token, _actor) = harness(pool.clone());
+    let tree_response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/portfolios",
+        None,
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(tree_response, StatusCode::OK);
 
     let response = common::auth::send(
         &state,
@@ -858,6 +914,14 @@ async fn documents_tax_and_migrations_are_readable() {
     assert_eq!(
         body["items"][0]["content_url"],
         format!("/bx-wealth/documents/{}/content", fixture.document)
+    );
+    assert!(
+        body["items"][0]["portfolio_id"].is_string(),
+        "document must carry its optional portfolio association: {body}"
+    );
+    assert!(
+        body["items"][0]["portfolio_path"].is_array(),
+        "document must carry its portfolio path: {body}"
     );
 
     let response = common::auth::send(
@@ -893,6 +957,17 @@ async fn documents_tax_and_migrations_are_readable() {
     let body = common::auth::json(response).await;
     assert_eq!(body["total"], 1);
     assert_eq!(body["items"][0]["fund_code"], "BREP X");
+    assert_eq!(
+        body["items"][0]["portfolio_id"],
+        fixture.fund_portfolio.to_string()
+    );
+    assert!(
+        body["items"][0]["portfolio_path"]
+            .as_array()
+            .expect("tax portfolio path")
+            .iter()
+            .any(|segment| segment["name"] == "BREP X")
+    );
 
     let response = common::auth::send(
         &state,
@@ -1043,7 +1118,22 @@ async fn non_primary_owner_is_forbidden() {
         Some(&bob_token),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = common::auth::send(
+        &state,
+        axum::http::Method::GET,
+        "/api/portfolios",
+        None,
+        Some(&bob_token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let body = common::auth::json(response).await;
+    assert_eq!(body["roots"].as_array().unwrap().len(), 3);
+    assert!(
+        body["value"].is_null(),
+        "bob must not see alice's BX values"
+    );
     cleanup(&pool, &fixture).await;
 }
 
@@ -1263,7 +1353,7 @@ async fn organize_import_review_and_status_routes() {
         "/api/bx-wealth/datasets",
         "/api/bx-wealth/documents",
         "/api/bx-wealth/migrations",
-        "/api/bx-wealth/portfolios",
+        "/api/portfolios",
         "/api/bx-wealth/tax",
     ] {
         let response =

@@ -156,6 +156,7 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("post", "/api/imports/{session_id}/process"),
     ("post", "/api/imports/{session_id}/detect"),
     ("get", "/api/imports/{session_id}/preview"),
+    ("patch", "/api/imports/{session_id}/destination"),
     ("post", "/api/imports/{session_id}/decisions"),
     ("post", "/api/imports/{session_id}/mappings"),
     ("post", "/api/imports/{session_id}/commit"),
@@ -176,8 +177,10 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("post", "/api/bx-wealth/datasets/{dataset_id}/decisions"),
     ("post", "/api/bx-wealth/datasets/{dataset_id}/approve"),
     ("post", "/api/bx-wealth/datasets/{dataset_id}/exclude"),
-    ("get", "/api/bx-wealth/portfolios"),
-    ("get", "/api/bx-wealth/portfolios/{portfolio_id}"),
+    ("get", "/api/portfolios"),
+    ("post", "/api/portfolios"),
+    ("get", "/api/portfolios/{portfolio_id}"),
+    ("patch", "/api/portfolios/{portfolio_id}"),
     ("post", "/api/portfolios/{portfolio_id}/transfers"),
     ("get", "/api/bx-wealth/documents"),
     ("get", "/api/bx-wealth/documents/{document_id}"),
@@ -485,6 +488,26 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 responses[*success]["content"]["application/json"].is_object(),
                 "{method} {path} must document a JSON success body"
             );
+            continue;
+        }
+
+        // Unified portfolio routes document a JSON success body and preserve
+        // the shared JSON error envelope.
+        if path.starts_with("/api/portfolios") && !path.ends_with("/transfers") {
+            let success = statuses
+                .iter()
+                .find(|status| status.starts_with('2'))
+                .unwrap_or_else(|| panic!("{method} {path} has no success status"));
+            assert!(
+                responses[*success]["content"]["application/json"].is_object(),
+                "{method} {path} must document a JSON success body"
+            );
+            for status in statuses.iter().filter(|status| !status.starts_with('2')) {
+                assert!(
+                    responses[*status]["content"]["application/json"].is_object(),
+                    "{method} {path} {status} must document a JSON error envelope"
+                );
+            }
             continue;
         }
 

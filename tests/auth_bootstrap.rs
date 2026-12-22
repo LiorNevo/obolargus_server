@@ -7,6 +7,8 @@ use obolargus_server::auth::AuthState;
 use obolargus_server::auth::bootstrap;
 use obolargus_server::config::AppConfig;
 
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn database_url() -> Option<String> {
     std::env::var("TEST_DATABASE_URL")
         .or_else(|_| std::env::var("DATABASE_URL"))
@@ -39,6 +41,7 @@ async fn migrated_pool() -> Option<sqlx::PgPool> {
 
 #[tokio::test]
 async fn bootstrap_seeds_the_primary_actor_and_loads_the_cache() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -83,6 +86,7 @@ async fn bootstrap_seeds_the_primary_actor_and_loads_the_cache() {
 
 #[tokio::test]
 async fn bootstrap_reassigns_legacy_range_groups() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -143,6 +147,7 @@ async fn bootstrap_renames_colliding_legacy_flows_instead_of_failing() {
     use obolargus_core::automation::runtime::persistence;
     use serde_json::json;
 
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -213,6 +218,7 @@ async fn bootstrap_renames_colliding_legacy_flows_instead_of_failing() {
 
 #[tokio::test]
 async fn bootstrap_reassigns_legacy_imports() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };
@@ -315,6 +321,7 @@ async fn bootstrap_reassigns_legacy_imports() {
 
 #[tokio::test]
 async fn bootstrap_reassigns_legacy_bx_staging() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         return;
     };

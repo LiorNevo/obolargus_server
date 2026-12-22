@@ -13,7 +13,8 @@ use obolargus_core::imports::review::{
     approve_all_records, decide_document, decide_record, preview, save_mapping,
 };
 use obolargus_core::imports::session::{
-    create_session, get_session, list_sessions, process_session, scan_watched_folder,
+    create_session_with_destination, get_session, list_sessions, process_session,
+    scan_watched_folder, set_session_destination,
 };
 use obolargus_core::imports::storage::{delete_upload, read_upload, store_upload};
 use serde::Deserialize;
@@ -85,6 +86,8 @@ pub struct CreateSessionRequest {
     pub kind: String,
     #[serde(default)]
     pub adapter_id: Option<String>,
+    #[serde(default)]
+    pub destination_portfolio_id: Option<Uuid>,
 }
 
 fn default_kind() -> String {
@@ -106,11 +109,12 @@ pub async fn create(
             "kind must be upload or watched_folder",
         ));
     }
-    let session = create_session(
+    let session = create_session_with_destination(
         pool,
         &auth.owner_id,
         &request.kind,
         request.adapter_id.as_deref(),
+        request.destination_portfolio_id,
     )
     .await
     .map_err(map_error)?;
@@ -170,6 +174,10 @@ pub async fn detail(
         "exceptions": preview.exceptions,
         "record_counts": preview.record_counts,
         "can_commit": preview.can_commit,
+        "destination_portfolio_id": preview.destination_portfolio_id,
+        "portfolios": preview.portfolios,
+        "record_assignments": preview.record_assignments,
+        "commit_blockers": preview.commit_blockers,
     })))
 }
 
@@ -325,6 +333,37 @@ pub async fn detect(
     .await
     .map_err(map_error)?;
     Ok(Json(json!(session)))
+}
+
+/// Request for setting a session destination portfolio.
+#[derive(Debug, Deserialize)]
+pub struct DestinationRequest {
+    pub portfolio_id: Option<Uuid>,
+}
+
+/// `PATCH /api/imports/{session_id}/destination`
+#[utoipa::path(
+    patch,
+    path = "/api/imports/{session_id}/destination",
+    tag = "imports",
+    summary = "Set the destination portfolio for an import session",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "OK", body = serde_json::Value))
+)]
+pub async fn set_destination(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path(session_id): Path<Uuid>,
+    Json(request): Json<DestinationRequest>,
+) -> ApiResult<Value> {
+    let pool = require_pool(&state)?;
+    let session = set_session_destination(pool, &auth.owner_id, session_id, request.portfolio_id)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(json!({
+        "session_id": session.id,
+        "destination_portfolio_id": session.destination_portfolio_id,
+    })))
 }
 
 /// `GET /api/imports/{session_id}/preview`

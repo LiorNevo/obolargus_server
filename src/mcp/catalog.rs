@@ -291,7 +291,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         // BX Wealth portfolios.
         spec(
             "bx_wealth_portfolio_hierarchy",
-            "Read the BX Wealth portfolio hierarchy and allocation trees at a date.",
+            "Read the unified three-root portfolio tree at a selected date.",
             schema(
                 json!({
                     "as_of": { "type": "string", "minLength": 1 },
@@ -300,11 +300,11 @@ fn build_catalog() -> Vec<ToolSpec> {
                 &[],
             ),
             read_annotations(),
-            Scope::PrimaryOwner,
+            Scope::Owner,
         ),
         spec(
             "bx_wealth_portfolio_detail",
-            "Read one BX Wealth portfolio's valuation detail at a date.",
+            "Read one portfolio node and its descendant subtree at a selected date.",
             schema(
                 json!({
                     "portfolio_id": uuid_prop(),
@@ -314,7 +314,7 @@ fn build_catalog() -> Vec<ToolSpec> {
                 &["portfolio_id"],
             ),
             read_annotations(),
-            Scope::PrimaryOwner,
+            Scope::Owner,
         ),
         // Portfolio allocations.
         spec(

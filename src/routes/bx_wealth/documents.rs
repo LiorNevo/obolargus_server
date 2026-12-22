@@ -7,6 +7,7 @@ use axum::response::Response;
 use chrono::NaiveDate;
 use obolargus_core::bx_wealth::extract::spreadsheet::extract_sheet_page_bytes;
 use obolargus_core::imports::storage::display_filename;
+use obolargus_core::portfolio_tree::resolve_portfolio_paths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
@@ -32,6 +33,7 @@ struct DocumentRow {
     size_bytes: i64,
     mime_type: String,
     page_count: Option<i32>,
+    portfolio_id: Option<Uuid>,
 }
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool, (StatusCode, axum::Json<ApiErrorBody>)> {
@@ -62,7 +64,8 @@ pub async fn list(
     let rows = sqlx::query_as::<_, DocumentRow>(
         r#"SELECT d.id, d.canonical_filename, d.document_family,
                   f.short_code AS fund_code, d.document_date, d.tax_year,
-                  d.jurisdiction, d.size_bytes, d.mime_type, d.page_count
+                  d.jurisdiction, d.size_bytes, d.mime_type, d.page_count,
+                  d.portfolio_id
            FROM bx_documents d
            LEFT JOIN bx_funds f ON f.id = d.fund_id
            WHERE d.owner_id = $1
@@ -72,6 +75,17 @@ pub async fn list(
     .fetch_all(pool)
     .await
     .map_err(|error| map_bx_error(error.into()))?;
+    let portfolio_ids: Vec<Uuid> = rows.iter().filter_map(|row| row.portfolio_id).collect();
+    let paths = resolve_portfolio_paths(pool, &auth.owner_id, &portfolio_ids)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "portfolio path lookup failed");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "The document list could not be read.",
+            )
+        })?;
     let items: Vec<Value> = rows
         .into_iter()
         .map(|row| {
@@ -87,6 +101,8 @@ pub async fn list(
                 "size_bytes": row.size_bytes,
                 "mime_type": row.mime_type,
                 "page_count": row.page_count,
+                "portfolio_id": row.portfolio_id,
+                "portfolio_path": row.portfolio_id.and_then(|id| paths.get(&id)),
                 "content_url": format!("/bx-wealth/documents/{}/content", row.id),
             })
         })
@@ -128,11 +144,12 @@ pub async fn detail(
             i64,
             String,
             Option<i32>,
+            Option<Uuid>,
         ),
     >(
         r#"SELECT d.id, d.canonical_filename, d.document_family,
                   f.short_code, d.document_date, d.tax_year, d.jurisdiction,
-                  d.size_bytes, d.mime_type, d.page_count
+                  d.size_bytes, d.mime_type, d.page_count, d.portfolio_id
            FROM bx_documents d LEFT JOIN bx_funds f ON f.id = d.fund_id
            WHERE d.id = $1 AND d.owner_id = $2"#,
     )
@@ -142,6 +159,16 @@ pub async fn detail(
     .await
     .map_err(|error| map_bx_error(error.into()))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found", "document not found"))?;
+    let paths = resolve_portfolio_paths(pool, &auth.owner_id, row.10.as_slice())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "portfolio path lookup failed");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "infrastructure",
+                "The document could not be read.",
+            )
+        })?;
     Ok(axum::Json(json!({
         "id": row.0,
         "canonical_filename": row.1,
@@ -154,6 +181,8 @@ pub async fn detail(
         "size_bytes": row.7,
         "mime_type": row.8,
         "page_count": row.9,
+        "portfolio_id": row.10,
+        "portfolio_path": row.10.and_then(|id| paths.get(&id)),
         "content_url": format!("/bx-wealth/documents/{}/content", row.0),
     })))
 }

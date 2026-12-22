@@ -1,28 +1,54 @@
-//! Allocation roots exposed through the BX Wealth portfolio read API.
+//! Unified portfolio tree allocation and import-destination API tests.
 
 #[path = "common/mod.rs"]
 mod common;
 
+use std::str::FromStr;
+
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
-use obolargus_core::bx_wealth::BX_WEALTH_OWNER_SENTINEL;
 use obolargus_core::common::tx_pool;
+use obolargus_core::domain::id::{DomainId, PortfolioId};
 use obolargus_core::imports::session::ImportRecord;
-use obolargus_core::portfolio_allocations::{
-    HOLDINGS_SHARE, apply_position, ensure_portfolios, list_targets,
+use obolargus_core::portfolio_allocations::apply_position_with_source;
+use obolargus_core::portfolio_tree::{
+    CreatePortfolioNode, create_portfolio_node, ensure_portfolio_tree, parse_valid,
 };
+use obolargus_core::temporal::{FactInput, FactSubject, FactValue, KnownAt, write_fact};
+use obolargus_server::AppState;
 use rust_decimal::Decimal;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::str::FromStr;
 use uuid::Uuid;
 
 fn dec(value: &str) -> Decimal {
-    Decimal::from_str(value).unwrap()
+    Decimal::from_str(value).expect("decimal")
 }
 
 fn instant(raw: &str) -> DateTime<Utc> {
-    raw.parse().unwrap()
+    raw.parse().expect("instant")
+}
+
+fn known(raw: &str) -> KnownAt {
+    KnownAt::new(instant(raw)).expect("known")
+}
+
+fn valid(raw: &str) -> obolargus_core::temporal::ValidAt {
+    parse_valid(Some(raw)).expect("valid")
+}
+
+fn find_node<'a>(roots: &'a [Value], name: &str) -> Option<&'a Value> {
+    for root in roots {
+        if root["name"] == name {
+            return Some(root);
+        }
+        if let Some(children) = root["children"].as_array()
+            && let Some(found) = find_node(children, name)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn position_record(owner: &str, known_at: DateTime<Utc>) -> ImportRecord {
@@ -44,7 +70,7 @@ fn position_record(owner: &str, known_at: DateTime<Utc>) -> ImportRecord {
             "investment_date": "2024-01-15",
             "capital_invested": "1000",
             "realized_total": "200",
-            "unrealized_total": "1500",
+            "unrealized_total": "1000",
         }),
         target_entity_type: None,
         target_entity_id: None,
@@ -55,220 +81,375 @@ fn position_record(owner: &str, known_at: DateTime<Utc>) -> ImportRecord {
     }
 }
 
-async fn seed_allocation(pool: &PgPool, owner: &str) -> Uuid {
-    let known_at = instant("2026-02-01T00:00:00Z");
-    ensure_portfolios(pool, owner, known_at).await.unwrap();
-    let sub = list_targets(pool, owner)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|target| target.kind == "sub_portfolio")
-        .unwrap();
-    let record = position_record(owner, known_at);
-    let mut tx = pool.begin().await.unwrap();
-    apply_position(
-        &mut tx,
-        owner,
-        sub.portfolio_id,
-        &record,
-        dec(HOLDINGS_SHARE),
-        known_at,
-        4,
+async fn seed_portfolio_value(pool: &PgPool, portfolio_id: Uuid, value: &str, remaining: &str) {
+    write_fact(
+        pool,
+        FactInput {
+            subject: FactSubject::Portfolio(PortfolioId::from_uuid(portfolio_id)),
+            fact_type: "portfolio_value".to_string(),
+            valid_at: valid("2025-03-31"),
+            known_at: known("2025-04-01T00:00:00Z"),
+            source: "test:valuation".to_string(),
+            value: FactValue::Decimal { value: dec(value) },
+        },
     )
     .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    sub.portfolio_id
+    .expect("value fact");
+    write_fact(
+        pool,
+        FactInput {
+            subject: FactSubject::Portfolio(PortfolioId::from_uuid(portfolio_id)),
+            fact_type: "portfolio_remaining_capital".to_string(),
+            valid_at: valid("2025-03-31"),
+            known_at: known("2025-04-01T00:00:00Z"),
+            source: "test:valuation:remaining".to_string(),
+            value: FactValue::Decimal {
+                value: dec(remaining),
+            },
+        },
+    )
+    .await
+    .expect("remaining fact");
 }
 
-async fn seed_bx_root(pool: &PgPool) -> Uuid {
-    let root = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO portfolios (id, name, purpose, created_by)
-         VALUES ($1, 'BX Wealth — Test', 'bx', 'seed')",
+fn state_with(pool: PgPool) -> (AppState, String, String) {
+    let mut state = common::auth::auth_harness().state;
+    state.pool = Some(pool);
+    let actor = common::auth::seed_actor(&state.auth, common::auth::ALICE, None);
+    let token = common::auth::access_token(&state.auth, &actor);
+    (state, token, actor.id.to_string())
+}
+
+async fn get_portfolios(state: &AppState, token: &str, query: &str) -> Value {
+    let response = common::auth::send(
+        state,
+        Method::GET,
+        &format!("/api/portfolios{query}"),
+        None,
+        Some(token),
     )
-    .bind(root)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO bx_wealth_portfolios (portfolio_id, owner_id, node_kind)
-         VALUES ($1, $2, 'root')",
-    )
-    .bind(root)
-    .bind(BX_WEALTH_OWNER_SENTINEL)
-    .execute(pool)
-    .await
-    .unwrap();
-    root
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    common::auth::json(response).await
 }
 
 #[tokio::test]
-async fn hierarchy_and_detail_include_allocation_roots_for_the_owner() {
+async fn shared_interest_nets_household_and_nadav_tree_without_double_counting() {
     let Some((pool, guard)) = tx_pool().await else {
         return;
     };
-    let mut state = common::auth::auth_harness().state;
-    state.pool = Some(pool.clone());
-    let actor = common::auth::seed_actor(&state.auth, common::auth::ALICE, None);
-    let token = common::auth::access_token(&state.auth, &actor);
-    let owner_id = actor.id.to_string();
-    let sub_id = seed_allocation(&pool, &owner_id).await;
+    let (state, token, owner) = state_with(pool.clone());
+    let roots = ensure_portfolio_tree(&pool, &owner, false, Utc::now())
+        .await
+        .expect("bootstrap tree");
+    let nevo = roots.nevo_family.as_uuid();
+    let nadav = roots.nadav.as_uuid();
+    let bx_id: Uuid = sqlx::query_scalar(
+        "SELECT portfolio_id FROM portfolio_tree_nodes
+         WHERE owner_id = $1 AND starter_key = 'bx_wealth'",
+    )
+    .bind(&owner)
+    .fetch_one(&pool)
+    .await
+    .expect("bx starter");
+    let recipient = create_portfolio_node(
+        &pool,
+        &owner,
+        CreatePortfolioNode {
+            parent_id: nadav,
+            name: "Private Equity".to_string(),
+            purpose: None,
+        },
+    )
+    .await
+    .expect("recipient")
+    .portfolio_id;
+    seed_portfolio_value(&pool, bx_id, "1000", "1000").await;
 
-    // No BX final hierarchy yet: allocation roots are still readable.
-    let response = common::auth::send(
-        &state,
-        Method::GET,
-        "/api/bx-wealth/portfolios?as_of=2025-03-31",
-        None,
-        Some(&token),
+    let record = position_record(&owner, instant("2026-02-01T00:00:00Z"));
+    let mut tx = pool.begin().await.expect("tx");
+    apply_position_with_source(
+        &mut tx,
+        &owner,
+        bx_id,
+        recipient,
+        &record,
+        dec("0.7"),
+        instant("2026-02-01T00:00:00Z"),
+        4,
     )
-    .await;
-    let response = common::auth::assert_status(response, StatusCode::OK);
-    let body = common::auth::json(response).await;
-    assert_eq!(body["root"], serde_json::Value::Null);
-    assert_eq!(body["value"], serde_json::Value::Null);
-    assert_eq!(body["coverage"], "none");
-    assert_eq!(body["allocation_roots"].as_array().unwrap().len(), 1);
-    let nadav = &body["allocation_roots"][0];
-    assert_eq!(nadav["name"], "Nadav");
-    assert_eq!(nadav["node_kind"], "person");
-    assert!(nadav["value"].as_str().unwrap().starts_with("1050"));
-    assert_eq!(nadav["value_source"], "aggregate");
-    assert_eq!(nadav["coverage"], "complete");
-    assert_eq!(nadav["children"][0]["name"], "Private Equity");
-    assert_eq!(nadav["children"][0]["portfolio_id"], sub_id.to_string());
-    assert!(
-        nadav["children"][0]["value"]
-            .as_str()
-            .unwrap()
-            .starts_with("1050")
-    );
-    assert!(
-        nadav["children"][0]["remaining_invested_capital"]
-            .as_str()
-            .unwrap()
-            .starts_with("700")
-    );
+    .await
+    .expect("allocation");
+    tx.commit().await.expect("commit");
 
-    // Detail requires the BX tree to exist.
-    let response = common::auth::send(
-        &state,
-        Method::GET,
-        &format!("/api/bx-wealth/portfolios/{sub_id}?as_of=2025-03-31"),
-        None,
-        Some(&token),
-    )
-    .await;
-    let response = common::auth::assert_status(response, StatusCode::NOT_FOUND);
-    let body = common::auth::json(response).await;
-    assert_eq!(body["error"]["code"], "not_found");
-
-    let root = seed_bx_root(&pool).await;
-    let response = common::auth::send(
-        &state,
-        Method::GET,
-        "/api/bx-wealth/portfolios?as_of=2025-03-31",
-        None,
-        Some(&token),
-    )
-    .await;
-    let response = common::auth::assert_status(response, StatusCode::OK);
-    let body = common::auth::json(response).await;
-    assert_eq!(body["root"]["name"], "BX Wealth Holdings");
-    assert_eq!(body["root"]["node_kind"], "holding");
-    let top_children = body["root"]["children"].as_array().unwrap();
-    assert_eq!(top_children.len(), 2);
-    assert_eq!(top_children[0]["portfolio_id"], root.to_string());
-    assert_eq!(top_children[0]["name"], "Lior");
-    assert_eq!(top_children[0]["node_kind"], "person");
-    assert_eq!(top_children[1]["name"], "Nadav");
-    assert_eq!(top_children[1]["node_kind"], "person");
-    assert_eq!(body["allocation_roots"].as_array().unwrap().len(), 1);
-    let top_id = body["root"]["portfolio_id"].as_str().unwrap().to_string();
-    let response = common::auth::send(
-        &state,
-        Method::GET,
-        &format!("/api/bx-wealth/portfolios/{top_id}?as_of=2025-03-31"),
-        None,
-        Some(&token),
-    )
-    .await;
-    let response = common::auth::assert_status(response, StatusCode::OK);
-    let top_detail = common::auth::json(response).await;
-    assert_eq!(top_detail["portfolio"]["name"], "BX Wealth Holdings");
-    assert_eq!(top_detail["children"].as_array().unwrap().len(), 2);
-
-    let response = common::auth::send(
-        &state,
-        Method::GET,
-        &format!("/api/bx-wealth/portfolios/{sub_id}?as_of=2025-03-31"),
-        None,
-        Some(&token),
-    )
-    .await;
-    let response = common::auth::assert_status(response, StatusCode::OK);
-    let body = common::auth::json(response).await;
-    assert_eq!(body["portfolio"]["portfolio_id"], sub_id.to_string());
-    assert_eq!(body["portfolio"]["name"], "Private Equity");
-    assert!(
-        body["summary"]["value"]
-            .as_str()
-            .unwrap()
-            .starts_with("1050")
-    );
-    assert_eq!(body["summary"]["value_source"], "allocation");
-    assert!(
-        body["summary"]["remaining_invested_capital"]
-            .as_str()
-            .unwrap()
-            .starts_with("700")
-    );
-
-    // A date with no allocation value still resolves the node with no value.
-    let response = common::auth::send(
-        &state,
-        Method::GET,
-        "/api/bx-wealth/portfolios?as_of=2025-03-30",
-        None,
-        Some(&token),
-    )
-    .await;
-    let response = common::auth::assert_status(response, StatusCode::OK);
-    let body = common::auth::json(response).await;
+    let body = get_portfolios(&state, &token, "?as_of=2025-03-31").await;
+    let roots_json = body["roots"].as_array().expect("roots");
+    assert_eq!(roots_json.len(), 3);
+    let nevo_node = find_node(roots_json, "Nevo Family").expect("Nevo Family");
+    assert_eq!(nevo_node["portfolio_id"], nevo.to_string());
+    assert_eq!(nevo_node["value"], "300");
+    let bx_node = find_node(roots_json, "BX Wealth").expect("BX Wealth");
+    assert_eq!(bx_node["portfolio_id"], bx_id.to_string());
+    assert_eq!(bx_node["value"], "300");
+    assert_eq!(bx_node["remaining_invested_capital"], "300");
+    let nadav_node = find_node(roots_json, "Nadav").expect("Nadav root");
+    assert_eq!(nadav_node["portfolio_id"], nadav.to_string());
+    assert_eq!(nadav_node["value"], "700");
+    let pe_node = find_node(roots_json, "Private Equity").expect("Private Equity");
+    assert_eq!(pe_node["portfolio_id"], recipient.to_string());
+    assert_eq!(pe_node["value"], "700");
+    assert_eq!(pe_node["allocations"].as_array().unwrap().len(), 1);
+    assert_eq!(pe_node["allocations"][0]["share"], "0.7");
+    assert_eq!(pe_node["allocations"][0]["value"], "700");
+    assert_eq!(pe_node["allocations"][0]["realized_value"], "100");
     assert_eq!(
-        body["allocation_roots"][0]["value"],
-        serde_json::Value::Null
+        pe_node["allocations"][0]["remaining_invested_capital"],
+        "700"
     );
-    assert_eq!(body["allocation_roots"][0]["coverage"], "none");
+    let total: Decimal = roots_json
+        .iter()
+        .filter_map(|root| root["value"].as_str())
+        .map(dec)
+        .sum();
+    assert_eq!(total, dec("1000"));
 
     let response = common::auth::send(
         &state,
         Method::GET,
-        &format!(
-            "/api/bx-wealth/portfolios/{}?as_of=2025-03-31",
-            Uuid::new_v4()
-        ),
+        &format!("/api/portfolios/{recipient}?as_of=2025-03-31"),
         None,
         Some(&token),
     )
     .await;
-    let response = common::auth::assert_status(response, StatusCode::NOT_FOUND);
-    let body = common::auth::json(response).await;
-    assert_eq!(body["error"]["code"], "not_found");
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let detail = common::auth::json(response).await;
+    let allocation = &detail["portfolio"]["allocations"][0];
+    assert_eq!(allocation["source_portfolio_id"], bx_id.to_string());
+    assert_eq!(allocation["source_portfolio_name"], "BX Wealth");
+    assert_eq!(allocation["business_unit"], "BX");
+    assert_eq!(allocation["fund_code"], "BXG");
+    assert_eq!(allocation["investment_name"], "7 Brew BXG Common Equity");
+    assert_eq!(allocation["share"], "0.7");
+    assert_eq!(allocation["value"], "700");
+    assert_eq!(allocation["realized_value"], "100");
+    assert!(detail["activity"].is_null());
 
-    // Another owner does not see this owner's allocation roots.
-    let other = common::auth::seed_actor(&state.auth, common::auth::BOB, None);
-    let other_token = common::auth::access_token(&state.auth, &other);
+    // Earlier knowledge keeps the valuation out while remaining capital stays
+    // visible, and the source is not netted by an unknown allocation value.
+    let early = get_portfolios(&state, &token, "?as_of=2025-03-31&known_as_of=2025-06-01").await;
+    assert!(find_node(early["roots"].as_array().unwrap(), "Nadav").unwrap()["value"].is_null());
+    assert_eq!(
+        find_node(early["roots"].as_array().unwrap(), "BX Wealth").unwrap()["value"],
+        "1000"
+    );
+
+    // Another owner sees only their own empty three-root tree.
+    let bob = common::auth::seed_actor(&state.auth, common::auth::BOB, None);
+    let bob_token = common::auth::access_token(&state.auth, &bob);
+    let bob_body = get_portfolios(&state, &bob_token, "?as_of=2025-03-31").await;
+    assert_eq!(bob_body["roots"].as_array().unwrap().len(), 3);
+    assert!(bob_body["value"].is_null());
+
+    guard.cleanup().await;
+}
+
+#[tokio::test]
+async fn destination_patch_and_share_mapping_commit_allocate_across_roots() {
+    let Some((pool, guard)) = tx_pool().await else {
+        return;
+    };
+    let (state, token, owner) = state_with(pool.clone());
+    let roots = ensure_portfolio_tree(&pool, &owner, false, Utc::now())
+        .await
+        .expect("bootstrap tree");
+    let nevo = roots.nevo_family.as_uuid();
+    let nadav = roots.nadav.as_uuid();
+    let recipient = create_portfolio_node(
+        &pool,
+        &owner,
+        CreatePortfolioNode {
+            parent_id: nadav,
+            name: "Private Equity".to_string(),
+            purpose: None,
+        },
+    )
+    .await
+    .expect("recipient")
+    .portfolio_id;
+    seed_portfolio_value(&pool, nevo, "1000", "1000").await;
+
+    let response = common::auth::send(
+        &state,
+        Method::POST,
+        "/api/imports",
+        Some(json!({ "kind": "upload" })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let session = common::auth::json(response).await;
+    let session_id: Uuid = session["id"].as_str().unwrap().parse().expect("session id");
+    assert!(session["destination_portfolio_id"].is_null());
+
+    let response = common::auth::send(
+        &state,
+        Method::PATCH,
+        &format!("/api/imports/{session_id}/destination"),
+        Some(json!({ "portfolio_id": nevo })),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let destination = common::auth::json(response).await;
+    assert_eq!(destination["session_id"], session_id.to_string());
+    assert_eq!(destination["destination_portfolio_id"], nevo.to_string());
+
+    let record_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO import_records
+             (id, session_id, owner_id, record_type, natural_key, adapter_id,
+              adapter_version, payload, source_page, status, created_at)
+         VALUES ($1, $2, $3, 'position',
+                 'investment_breakdown:2025-03-31:bxg:7 brew',
+                 'investment_breakdown', '1.0.0', $4, 1, 'staged',
+                 '2026-02-01T00:00:00Z')",
+    )
+    .bind(record_id)
+    .bind(session_id)
+    .bind(&owner)
+    .bind(json!({
+        "source": "investment_breakdown",
+        "as_of_date": "2025-03-31",
+        "business_unit": "BX",
+        "fund_code": "BXG",
+        "investment_name": "7 Brew BXG Common Equity",
+        "investment_date": "2024-01-15",
+        "capital_invested": "1000",
+        "realized_total": "200",
+        "unrealized_total": "1000",
+    }))
+    .execute(&pool)
+    .await
+    .expect("staged record");
+    sqlx::query("UPDATE import_sessions SET status = 'review', phase = 'review' WHERE id = $1")
+        .bind(session_id)
+        .execute(&pool)
+        .await
+        .expect("review status");
+
+    let response = common::auth::send(
+        &state,
+        Method::POST,
+        &format!("/api/imports/{session_id}/mappings"),
+        Some(json!({
+            "source_type": "position",
+            "source_key": "investment_breakdown:2025-03-31:bxg:7 brew",
+            "target_entity_type": "portfolio",
+            "target_entity_id": recipient,
+            "share": "0.7"
+        })),
+        Some(&token),
+    )
+    .await;
+    common::auth::assert_status(response, StatusCode::OK);
+
     let response = common::auth::send(
         &state,
         Method::GET,
-        "/api/bx-wealth/portfolios?as_of=2025-03-31",
+        &format!("/api/imports/{session_id}/preview"),
         None,
-        Some(&other_token),
+        Some(&token),
     )
     .await;
-    common::auth::assert_status(response, StatusCode::FORBIDDEN);
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let preview = common::auth::json(response).await;
+    assert_eq!(preview["can_commit"], true, "{preview}");
+    assert_eq!(preview["destination_portfolio_id"], nevo.to_string());
+    assert_eq!(
+        preview["record_assignments"][0]["assignment_source"],
+        "mapping"
+    );
+    assert_eq!(
+        preview["record_assignments"][0]["effective_destination_portfolio_id"],
+        recipient.to_string()
+    );
+    assert_eq!(
+        preview["record_assignments"][0]["scope"],
+        "portfolio_required"
+    );
+    assert_eq!(preview["record_assignments"][0]["share"], "0.7");
+
+    let response = common::auth::send(
+        &state,
+        Method::POST,
+        &format!("/api/imports/{session_id}/commit"),
+        Some(json!({})),
+        Some(&token),
+    )
+    .await;
+    let response = common::auth::assert_status(response, StatusCode::OK);
+    let report = common::auth::json(response).await;
+    assert_eq!(report["counts"]["records"]["position"], 1);
+
+    let response = common::auth::send(
+        &state,
+        Method::PATCH,
+        &format!("/api/imports/{session_id}/destination"),
+        Some(json!({ "portfolio_id": nevo })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let (source_id, share): (Option<Uuid>, Decimal) = sqlx::query_as(
+        "SELECT source_portfolio_id, holdings_share
+         FROM allocation_holdings WHERE owner_id = $1 AND portfolio_id = $2",
+    )
+    .bind(&owner)
+    .bind(recipient)
+    .fetch_one(&pool)
+    .await
+    .expect("holding");
+    assert_eq!(source_id, Some(nevo));
+    assert_eq!(share, dec("0.7"));
+    let allocated: Vec<Decimal> = sqlx::query_scalar(
+        "SELECT allocated_amount FROM allocation_datapoints
+         WHERE owner_id = $1 AND portfolio_id = $2 ORDER BY kind",
+    )
+    .bind(&owner)
+    .bind(recipient)
+    .fetch_all(&pool)
+    .await
+    .expect("datapoints");
+    assert_eq!(allocated, vec![dec("100"), dec("700")]);
+
+    let body = get_portfolios(&state, &token, "?as_of=2025-03-31").await;
+    let roots_json = body["roots"].as_array().unwrap();
+    assert_eq!(
+        find_node(roots_json, "Nevo Family").unwrap()["value"],
+        "300"
+    );
+    assert_eq!(find_node(roots_json, "Nadav").unwrap()["value"], "700");
+    let total: Decimal = roots_json
+        .iter()
+        .filter_map(|root| root["value"].as_str())
+        .map(dec)
+        .sum();
+    assert_eq!(total, dec("1000"));
+
+    // A foreign portfolio cannot be chosen as the destination.
+    let response = common::auth::send(
+        &state,
+        Method::PATCH,
+        &format!("/api/imports/{session_id}/destination"),
+        Some(json!({ "portfolio_id": Uuid::new_v4() })),
+        Some(&token),
+    )
+    .await;
+    assert!(matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST | StatusCode::CONFLICT
+    ));
 
     guard.cleanup().await;
 }

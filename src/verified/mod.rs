@@ -38,6 +38,14 @@ pub fn valid_mcp_page_limit(limit: u64) -> (valid: bool)
     1 <= limit && limit <= 200
 }
 
+/// Whether a unified portfolio tree response has its three fixed roots.
+pub fn valid_portfolio_tree_root_count(count: u64) -> (valid: bool)
+    ensures
+        valid == (count == 3),
+{
+    count == 3
+}
+
 } // verus!
 
 #[cfg(test)]
@@ -68,5 +76,12 @@ mod tests {
     fn transfer_quantity_must_be_positive() {
         assert!(!valid_transfer_units(0));
         assert!(valid_transfer_units(1));
+    }
+
+    #[test]
+    fn portfolio_tree_has_three_roots() {
+        assert!(!valid_portfolio_tree_root_count(2));
+        assert!(valid_portfolio_tree_root_count(3));
+        assert!(!valid_portfolio_tree_root_count(4));
     }
 }

@@ -6,7 +6,6 @@
 pub mod datasets;
 pub mod documents;
 pub mod migrations;
-pub mod portfolios;
 pub mod runs;
 pub mod status;
 pub mod tax;

@@ -332,5 +332,5 @@ fn openapi_inventory_is_unchanged_and_excludes_mcp() {
             }
         }
     }
-    assert_eq!(count, 134, "REST operation inventory changed");
+    assert_eq!(count, 137, "REST operation inventory changed");
 }

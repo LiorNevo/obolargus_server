@@ -82,9 +82,18 @@ async fn read_owned_tools_succeed() {
             json!({ "as_of": "2026-12-31" }),
         )
         .await;
+    assert_eq!(
+        hierarchy["roots"].as_array().expect("roots").len(),
+        3,
+        "unified tree must expose three roots: {hierarchy}"
+    );
     assert!(
-        hierarchy["root"].is_object(),
-        "hierarchy root missing: {hierarchy}"
+        hierarchy["roots"]
+            .as_array()
+            .expect("roots")
+            .iter()
+            .any(|root| root["name"] == "Nevo Family"),
+        "Nevo Family root missing: {hierarchy}"
     );
 
     let detail = session
@@ -163,11 +172,16 @@ async fn read_owned_failures() {
     }
 
     let bob_bx = bob
-        .call_tool("bx_wealth_portfolio_hierarchy", json!({}))
+        .call_tool_data("bx_wealth_portfolio_hierarchy", json!({}))
         .await;
+    assert_eq!(
+        bob_bx["roots"].as_array().expect("bob roots").len(),
+        3,
+        "every owner gets their own three-root tree: {bob_bx}"
+    );
     assert!(
-        is_tool_error(&bob_bx, "forbidden"),
-        "expected forbidden: {bob_bx}"
+        bob_bx["value"].is_null(),
+        "bob must not see alice's values: {bob_bx}"
     );
 
     let bob_bx_detail = bob
@@ -176,7 +190,7 @@ async fn read_owned_failures() {
             json!({ "portfolio_id": uuid::Uuid::new_v4() }),
         )
         .await;
-    assert!(is_tool_error(&bob_bx_detail, "forbidden"));
+    assert!(is_tool_error(&bob_bx_detail, "not_found"));
 
     let bob_preview = bob
         .call_tool(

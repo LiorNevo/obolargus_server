@@ -89,7 +89,7 @@ async fn write_tools_succeed() {
             json!({ "session_id": commit_session.id }),
         )
         .await;
-    assert_eq!(committed["status"], "complete");
+    assert_eq!(committed["status"], "committed");
     let recommitted = session
         .call_tool_data(
             "imports_session_commit",
