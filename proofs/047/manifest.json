@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "kind": "backend",
+  "spec": "047",
+  "status": "passed",
+  "source_digest": "10844ab17b75a4d12fced474eea7d78508bb9bb751d3bd8c1cd9bba58e1e092a",
+  "generated_at": "2026-12-22T21:12:23.110424+00:00",
+  "generated_by": "scripts/generate-backend-proof.py",
+  "verus": {
+    "command": "/home/coder/source/obolargus/scripts/verify-workspace.sh",
+    "exit_code": 0,
+    "toolchain": {
+      "lock": "lx_engine/verification/toolchain.lock.json",
+      "verus": "0.2026.12.06.d8ac11a",
+      "vstd": "=0.0.0-2026-12-06-0432",
+      "z3": "4.16.0"
+    },
+    "verified_files": [
+      "src/verified/mod.rs"
+    ],
+    "log": "proofs/047/verus.log",
+    "log_sha256": "def57a433cf4e4d37704f965d0f31b2bda40e5c2dc7d1757665479f657f3baff"
+  }
+}
