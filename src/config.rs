@@ -95,6 +95,21 @@ pub struct AppConfig {
     /// Yahoo Finance upstream timeout in seconds.
     #[envconfig(from = "YAHOO_FINANCE_TIMEOUT_SECONDS", default = "30")]
     pub yahoo_finance_timeout_seconds: u64,
+    /// Charles Schwab OAuth application client id.
+    #[envconfig(from = "CHARLES_SCHWAB_CLIENT_ID", default = "")]
+    pub charles_schwab_client_id: String,
+    /// Charles Schwab OAuth application client secret.
+    #[envconfig(from = "CHARLES_SCHWAB_CLIENT_SECRET", default = "")]
+    pub charles_schwab_client_secret: String,
+    /// Charles Schwab registered HTTPS callback URL.
+    #[envconfig(
+        from = "CHARLES_SCHWAB_REDIRECT_URI",
+        default = "https://liorplayground.mooo.com"
+    )]
+    pub charles_schwab_redirect_uri: String,
+    /// Optional token-store path override (empty uses XDG/HOME default).
+    #[envconfig(from = "CHARLES_SCHWAB_TOKEN_FILE", default = "")]
+    pub charles_schwab_token_file: String,
 
     // ---- Temporal / intraday additions (spec 021) ----
     /// Reject observations whose valid time exceeds now by more than this.
@@ -510,6 +525,10 @@ impl Default for AppConfig {
             yahoo_finance_api_key: String::new(),
             yahoo_finance_user_agent: String::new(),
             yahoo_finance_timeout_seconds: 30,
+            charles_schwab_client_id: String::new(),
+            charles_schwab_client_secret: String::new(),
+            charles_schwab_redirect_uri: "https://liorplayground.mooo.com".to_string(),
+            charles_schwab_token_file: String::new(),
             temporal_future_tolerance_seconds: 300,
             temporal_ingest_interval_seconds: 60,
             temporal_ingest_concurrency: 4,
@@ -664,15 +683,46 @@ impl AppConfig {
             .collect()
     }
 
-    /// Parses the `MARKET_DATA_SOURCES` JSON into typed configs.
+    /// Whether both Charles Schwab credentials are non-empty.
+    pub fn schwab_credentials_present(&self) -> bool {
+        !self.charles_schwab_client_id.trim().is_empty()
+            && !self.charles_schwab_client_secret.trim().is_empty()
+    }
+
+    /// Parses the `MARKET_DATA_SOURCES` JSON into typed configs, applying
+    /// Charles Schwab auto-registration/override and credential validation.
     pub fn market_data_config(&self) -> Result<MarketDataConfig, ConfigError> {
         let sources_json = self.market_data_sources.trim();
-        let sources: Vec<DataSourceConfig> = if sources_json.is_empty() || sources_json == "[]" {
+        let mut sources: Vec<DataSourceConfig> = if sources_json.is_empty() || sources_json == "[]"
+        {
             vec![DataSourceConfig::default_yahoo()]
         } else {
             serde_json::from_str(sources_json)
                 .map_err(|e| ConfigError::Load(format!("MARKET_DATA_SOURCES: {e}")))?
         };
+        let client_id_present = !self.charles_schwab_client_id.trim().is_empty();
+        let secret_present = !self.charles_schwab_client_secret.trim().is_empty();
+        let explicit_schwab = sources
+            .iter()
+            .any(|source| source.provider_type == "charles_schwab");
+        if client_id_present != secret_present {
+            let missing = if client_id_present {
+                "CHARLES_SCHWAB_CLIENT_SECRET"
+            } else {
+                "CHARLES_SCHWAB_CLIENT_ID"
+            };
+            return Err(ConfigError::Load(format!(
+                "incomplete Charles Schwab credentials: {missing} must be set"
+            )));
+        }
+        if explicit_schwab && !(client_id_present && secret_present) {
+            return Err(ConfigError::Load(
+                "CHARLES_SCHWAB_CLIENT_ID and CHARLES_SCHWAB_CLIENT_SECRET must be set for a charles_schwab source".to_string(),
+            ));
+        }
+        if client_id_present && secret_present && !explicit_schwab {
+            sources.push(DataSourceConfig::default_charles_schwab());
+        }
         let config = MarketDataConfig {
             sources,
             eod_interval_seconds: self.market_data_eod_interval_seconds,
@@ -691,6 +741,28 @@ impl AppConfig {
 
     /// Validates cross-field configuration rules.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        let client_id_present = !self.charles_schwab_client_id.trim().is_empty();
+        let secret_present = !self.charles_schwab_client_secret.trim().is_empty();
+        if client_id_present != secret_present {
+            let missing = if client_id_present {
+                "CHARLES_SCHWAB_CLIENT_SECRET"
+            } else {
+                "CHARLES_SCHWAB_CLIENT_ID"
+            };
+            return Err(ConfigError::Load(format!(
+                "incomplete Charles Schwab credentials: {missing} must be set"
+            )));
+        }
+        if !self.charles_schwab_redirect_uri.trim().is_empty()
+            && !self
+                .charles_schwab_redirect_uri
+                .trim()
+                .starts_with("https://")
+        {
+            return Err(ConfigError::Load(
+                "CHARLES_SCHWAB_REDIRECT_URI must be an https:// URL".to_string(),
+            ));
+        }
         if self.auth_enabled {
             let jwt_secret = self.jwt_secret.trim();
             if jwt_secret.is_empty() {
@@ -1339,6 +1411,70 @@ mod tests {
         assert!(config.validate().is_err());
         config.yahoo_finance_timeout_seconds = 60;
         assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn both_schwab_credentials_auto_register_priority_five_before_yahoo() {
+        let mut config = AppConfig::init_from_hashmap(&map()).unwrap();
+        config.charles_schwab_client_id = "client-id".to_string();
+        config.charles_schwab_client_secret = "client-secret".to_string();
+        let market = config.market_data_config().expect("config");
+        assert_eq!(market.sources.len(), 2);
+        let schwab = market
+            .sources
+            .iter()
+            .find(|s| s.provider_type == "charles_schwab")
+            .expect("schwab source");
+        assert_eq!(schwab.source_id, "charles_schwab");
+        assert_eq!(schwab.priority, 5);
+        assert!(schwab.enabled);
+        let yahoo = market
+            .sources
+            .iter()
+            .find(|s| s.provider_type == "yahoo_finance")
+            .expect("yahoo source");
+        assert!(schwab.priority < yahoo.priority);
+    }
+
+    #[test]
+    fn explicit_schwab_source_overrides_auto_registration() {
+        let mut config = AppConfig::init_from_hashmap(&map()).unwrap();
+        config.charles_schwab_client_id = "client-id".to_string();
+        config.charles_schwab_client_secret = "client-secret".to_string();
+        config.market_data_sources = r#"[{"source_id":"custom_schwab","display_name":"Custom Schwab","provider_type":"charles_schwab","enabled":false,"priority":42,"supported_schemes":["TICKER"]}]"#.to_string();
+        let market = config.market_data_config().expect("config");
+        let schwab: Vec<_> = market
+            .sources
+            .iter()
+            .filter(|s| s.provider_type == "charles_schwab")
+            .collect();
+        assert_eq!(schwab.len(), 1);
+        assert_eq!(schwab[0].source_id, "custom_schwab");
+        assert_eq!(schwab[0].priority, 42);
+        assert!(!schwab[0].enabled);
+    }
+
+    #[test]
+    fn partial_or_missing_schwab_credentials_are_actionable_and_secret_free() {
+        let mut config = AppConfig::init_from_hashmap(&map()).unwrap();
+        config.charles_schwab_client_id = "only-id".to_string();
+        let err = config.market_data_config().expect_err("partial");
+        let msg = err.to_string();
+        assert!(msg.contains("CHARLES_SCHWAB_CLIENT_SECRET"), "{msg}");
+        assert!(!msg.contains("only-id"));
+
+        let mut config = AppConfig::init_from_hashmap(&map()).unwrap();
+        config.market_data_sources = r#"[{"source_id":"charles_schwab","provider_type":"charles_schwab","display_name":"Schwab","priority":5}]"#.to_string();
+        let err = config.market_data_config().expect_err("missing creds");
+        assert!(err.to_string().contains("CHARLES_SCHWAB_CLIENT_ID"));
+    }
+
+    #[test]
+    fn absent_schwab_credentials_leave_default_sources_unchanged() {
+        let config = AppConfig::init_from_hashmap(&map()).unwrap();
+        let market = config.market_data_config().expect("config");
+        assert_eq!(market.sources.len(), 1);
+        assert_eq!(market.sources[0].provider_type, "yahoo_finance");
     }
 
     #[test]

@@ -101,6 +101,7 @@ fn state_with(providers: Vec<LookupProvider>) -> AppState {
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     }
 }
 

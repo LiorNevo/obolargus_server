@@ -8,7 +8,6 @@ use obolargus_core::portfolio_tree::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::bx_wealth::owner::is_primary_owner;
 use crate::mcp::error::{self, ToolError};
 use crate::mcp::tools::{ToolContext, optional_str, require_uuid};
 
@@ -25,7 +24,7 @@ fn map_tree_error(error: PortfolioTreeError) -> ToolError {
 
 async fn ensure_tree(ctx: &ToolContext<'_>, pool: &sqlx::PgPool) -> Result<(), ToolError> {
     let owner = ctx.auth.owner_id.as_str();
-    let adopt = is_primary_owner(ctx.state, ctx.auth);
+    let adopt = ctx.state.auth.is_primary_owner(ctx.auth);
     ensure_portfolio_tree(pool, owner, adopt, Utc::now())
         .await
         .map(|_| ())

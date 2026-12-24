@@ -1,6 +1,6 @@
 //! Read-tool tests for market-data and temporal tools.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use chrono::NaiveDate;

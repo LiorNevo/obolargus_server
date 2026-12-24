@@ -75,6 +75,7 @@ fn state() -> AppState {
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     }
 }
 
@@ -387,6 +388,7 @@ fn search_state(pool: sqlx::PgPool, sources: Vec<ScriptedSearchSource>) -> AppSt
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     }
 }
 

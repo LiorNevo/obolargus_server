@@ -1,6 +1,6 @@
 //! Read-tool tests for reference and domain entities.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use serde_json::json;

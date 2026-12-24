@@ -1,6 +1,6 @@
 //! MCP Streamable HTTP protocol, auth, and discovery tests.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use axum::http::StatusCode;
@@ -11,7 +11,7 @@ use common::mcp::{McpSession, auth_fixture, is_tool_error, test_pool};
 #[tokio::test]
 async fn initialize_and_list_tools_succeeds() {
     let state = common::mcp::dev_state(None);
-    let mut session = McpSession::new(state, None);
+    let mut session = McpSession::new(state, Some(common::mcp::TEST_LOCAL_TOKEN));
     let init = session.initialize().await;
     assert!(
         init["result"]["capabilities"]["tools"].is_object(),
@@ -20,7 +20,7 @@ async fn initialize_and_list_tools_succeeds() {
     assert_eq!(init["result"]["serverInfo"]["name"], "obolargus");
 
     let tools = session.list_tools().await;
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 30);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -106,7 +106,7 @@ async fn expired_token_is_rejected_before_mcp() {
 #[tokio::test]
 async fn tool_call_without_database_returns_audit_unavailable() {
     let state = common::mcp::dev_state(None);
-    let mut session = McpSession::new(state, None);
+    let mut session = McpSession::new(state, Some(common::mcp::TEST_LOCAL_TOKEN));
     session.initialize().await;
     let result = session
         .call_tool("data_dictionary_schema_get", json!({}))
@@ -123,11 +123,40 @@ async fn unknown_tool_returns_structured_error() {
         return;
     };
     let state = common::mcp::dev_state(Some(pool));
-    let mut session = McpSession::new(state, None);
+    let mut session = McpSession::new(state, Some(common::mcp::TEST_LOCAL_TOKEN));
     session.initialize().await;
     let result = session.call_tool("no_such_tool", json!({})).await;
     assert!(
         is_tool_error(&result, "unknown_tool"),
         "expected unknown_tool: {result}"
     );
+}
+
+#[tokio::test]
+async fn client_session_can_reconnect_after_service_restart() {
+    // A service restart drops in-memory MCP sessions; a client must be able
+    // to re-initialize, re-list the same catalog, and keep working without
+    // any client-side change (spec 048 FR-009).
+    let state = common::mcp::dev_state(None);
+    let mut first = McpSession::new(state.clone(), Some(common::mcp::TEST_LOCAL_TOKEN));
+    first.initialize().await;
+    let before: Vec<String> = first
+        .list_tools()
+        .await
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect();
+
+    // "Restart": brand-new router/session manager, same service state.
+    let mut second = McpSession::new(state, Some(common::mcp::TEST_LOCAL_TOKEN));
+    second.initialize().await;
+    let after: Vec<String> = second
+        .list_tools()
+        .await
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect();
+
+    assert_eq!(before.len(), 30, "catalog must survive a restart");
+    assert_eq!(before, after, "reconnected client sees the same tools");
 }

@@ -2,17 +2,15 @@
 
 use std::sync::Arc;
 
-use obolargus_core::bx_wealth::BxWealthError;
 use rmcp::RoleServer;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RequestContext;
 use serde_json::{Map, Value};
 
-use crate::AppState;
 use crate::auth::AuthUser;
-use crate::bx_wealth::owner::require_primary_owner;
 use crate::mcp::catalog::{self, Scope, ToolSpec};
 use crate::mcp::error::{self, ToolError};
+use crate::mcp::state::McpState;
 use crate::mcp::tools::{
     ToolContext, automation, bx_wealth, domain, imports, market_data, portfolio_allocations,
     temporal,
@@ -48,13 +46,11 @@ pub fn request_auth(context: &RequestContext<RoleServer>) -> Option<AuthUser> {
         .cloned()
 }
 
-fn check_scope(state: &AppState, auth: &AuthUser, spec: &ToolSpec) -> Result<(), ToolError> {
+fn check_scope(state: &McpState, auth: &AuthUser, spec: &ToolSpec) -> Result<(), ToolError> {
     match spec.scope {
         Scope::Authenticated | Scope::Owner => Ok(()),
-        Scope::PrimaryOwner => require_primary_owner(state, auth).map_err(|error| match error {
-            BxWealthError::OwnerDenied(_) => ToolError::forbidden("primary owner required"),
-            other => error::bx_wealth(other),
-        }),
+        Scope::PrimaryOwner if state.auth.is_primary_owner(auth) => Ok(()),
+        Scope::PrimaryOwner => Err(ToolError::forbidden("primary owner required")),
     }
 }
 
@@ -72,6 +68,13 @@ async fn execute_handler(spec: &ToolSpec, ctx: &ToolContext<'_>) -> Result<Value
         "market_data_sources_list" => market_data::market_data_sources_list(ctx).await,
         "market_data_history_list" => market_data::market_data_history_list(ctx).await,
         "market_data_lookup" => market_data::market_data_lookup(ctx).await,
+        "market_data_source_connect_start" => {
+            market_data::market_data_source_connect_start(ctx).await
+        }
+        "market_data_source_connect_complete" => {
+            market_data::market_data_source_connect_complete(ctx).await
+        }
+        "market_data_source_disconnect" => market_data::market_data_source_disconnect(ctx).await,
         "temporal_fact_get" => temporal::temporal_fact_get(ctx).await,
         "temporal_fact_history" => temporal::temporal_fact_history(ctx).await,
         "imports_session_list" => imports::imports_session_list(ctx).await,
@@ -97,7 +100,7 @@ async fn execute_handler(spec: &ToolSpec, ctx: &ToolContext<'_>) -> Result<Value
 
 /// Handles one `tools/call` request end to end.
 pub async fn call_tool(
-    state: &Arc<AppState>,
+    state: &Arc<McpState>,
     request: CallToolRequestParams,
     context: &RequestContext<RoleServer>,
 ) -> CallToolResult {

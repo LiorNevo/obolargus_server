@@ -327,6 +327,7 @@ async fn http_range_load_groups_rows_and_reports_progress() {
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     };
     let group_id = Uuid::new_v4();
     let body = format!(
@@ -418,6 +419,7 @@ async fn http_async_range_load_returns_202_and_progress_completes() {
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     };
     let group_id = Uuid::new_v4();
     let body = format!(
@@ -510,6 +512,7 @@ async fn http_single_date_load_reports_stored_provenance() {
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     };
     let response = router(state)
         .oneshot(
@@ -555,6 +558,7 @@ fn state_with_pool(pool: sqlx::PgPool, source_id: &str) -> AppState {
                 .expect("morpheus"),
         ),
         auth: std::sync::Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     }
 }
 

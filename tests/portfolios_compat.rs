@@ -5,7 +5,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use obolargus_core::common::tx_pool;
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 async fn request(
@@ -28,7 +28,7 @@ async fn request(
 }
 
 #[tokio::test]
-async fn old_portfolio_ids_resolve_and_bx_tools_and_mcp_tree_remain_available() {
+async fn old_portfolio_ids_resolve_and_bx_routes_remain_available() {
     let Some((pool, guard)) = tx_pool().await else {
         return;
     };
@@ -117,20 +117,9 @@ async fn old_portfolio_ids_resolve_and_bx_tools_and_mcp_tree_remain_available() 
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
 
-    let mut session =
-        common::mcp::McpSession::new(fixture.state.clone(), Some(&fixture.alice_token));
-    session.initialize().await;
-    let hierarchy = session
-        .call_tool_data("bx_wealth_portfolio_hierarchy", json!({}))
-        .await;
-    assert_eq!(hierarchy["roots"].as_array().unwrap().len(), 3);
-    let detail = session
-        .call_tool_data(
-            "bx_wealth_portfolio_detail",
-            json!({ "portfolio_id": pe_id }),
-        )
-        .await;
-    assert_eq!(detail["portfolio"]["portfolio_id"], pe_id.to_string());
+    // The MCP tree compatibility assertions moved with the extracted
+    // service: obolargus_server/tests/mcp_read_owned.rs covers
+    // bx_wealth_portfolio_hierarchy / bx_wealth_portfolio_detail.
 
     guard.cleanup().await;
 }

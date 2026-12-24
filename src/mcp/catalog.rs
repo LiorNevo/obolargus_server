@@ -239,6 +239,43 @@ fn build_catalog() -> Vec<ToolSpec> {
             read_annotations(),
             Scope::Authenticated,
         ),
+        spec(
+            "market_data_source_connect_start",
+            "Start Charles Schwab OAuth authorization and return the authorize URL/state.",
+            schema(
+                json!({
+                    "provider": { "type": "string", "enum": ["charles_schwab"] },
+                }),
+                &["provider"],
+            ),
+            write_annotations(false, false),
+            Scope::PrimaryOwner,
+        ),
+        spec(
+            "market_data_source_connect_complete",
+            "Complete Charles Schwab authorization using the pasted final redirect URL.",
+            schema(
+                json!({
+                    "provider": { "type": "string", "enum": ["charles_schwab"] },
+                    "redirect_url": string_prop(4096),
+                }),
+                &["provider", "redirect_url"],
+            ),
+            write_annotations(false, false),
+            Scope::PrimaryOwner,
+        ),
+        spec(
+            "market_data_source_disconnect",
+            "Disconnect stored Charles Schwab authorization (does not touch market data).",
+            schema(
+                json!({
+                    "provider": { "type": "string", "enum": ["charles_schwab"] },
+                }),
+                &["provider"],
+            ),
+            write_annotations(true, true),
+            Scope::PrimaryOwner,
+        ),
         // Temporal facts.
         spec(
             "temporal_fact_get",

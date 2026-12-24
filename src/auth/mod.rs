@@ -386,6 +386,15 @@ impl AuthState {
         })
     }
 
+    /// Issues a short-lived application access token for an internal
+    /// server-to-MCP call on behalf of `actor_id`.
+    ///
+    /// The standalone MCP service accepts the same signed access tokens and
+    /// resolves the actor's ownership scope from the shared token secret.
+    pub fn issue_internal_access_token(&self, actor_id: &str) -> Result<String, jwt::TokenError> {
+        self.tokens.issue_access(actor_id)
+    }
+
     /// Verifies an application access token and returns the request actor.
     ///
     /// Only the actor's existence is re-checked here, so an access token
@@ -404,6 +413,27 @@ impl AuthState {
     /// The actor record that owns seeded and scheduled data, when loaded.
     pub fn primary_actor(&self) -> Option<actor::ActorRecord> {
         self.actors.by_email(&self.settings.primary_owner_email)
+    }
+
+    /// Resolves one actor by email from the cache, falling back to the
+    /// persistent store when the cache has not been bootstrapped yet.
+    ///
+    /// Used by the standalone MCP service to map its local token to an actor
+    /// before/while the database is unavailable; `Ok(None)` means the actor
+    /// does not exist (or is not loaded yet).
+    pub async fn find_actor_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<actor::ActorRecord>, actor::ActorError> {
+        if let Some(record) = self.actors.by_email(email) {
+            return Ok(Some(record));
+        }
+        // Once bootstrap has loaded the actor cache, a miss means the actor
+        // does not exist; avoid querying the database on every request.
+        if !self.actors.is_empty() {
+            return Ok(None);
+        }
+        self.store.find_by_email(email).await
     }
 
     /// Whether `user` may change shared reference data. Authentication being

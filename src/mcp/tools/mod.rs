@@ -10,16 +10,14 @@ pub mod temporal;
 
 use std::str::FromStr;
 
-use obolargus_core::bx_wealth::BxWealthError;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::auth::AuthUser;
-use crate::bx_wealth::owner::require_primary_owner;
 use crate::mcp::error::ToolError;
+use crate::mcp::state::McpState;
 
 /// Default page size for MCP list tools.
 pub const DEFAULT_LIMIT: i64 = 50;
@@ -103,7 +101,7 @@ impl Pagination {
 /// Context passed to a tool handler.
 pub struct ToolContext<'a> {
     /// Shared application state.
-    pub state: &'a AppState,
+    pub state: &'a McpState,
     /// Authenticated caller from the current HTTP request.
     pub auth: &'a AuthUser,
     /// Validated arguments for the call.
@@ -121,10 +119,11 @@ impl<'a> ToolContext<'a> {
 
     /// Rejects callers that are not the primary owner.
     pub fn require_primary(&self) -> Result<(), ToolError> {
-        require_primary_owner(self.state, self.auth).map_err(|error| match error {
-            BxWealthError::OwnerDenied(_) => ToolError::forbidden("primary owner required"),
-            other => crate::mcp::error::bx_wealth(other),
-        })
+        if self.state.auth.is_primary_owner(self.auth) {
+            Ok(())
+        } else {
+            Err(ToolError::forbidden("primary owner required"))
+        }
     }
 }
 

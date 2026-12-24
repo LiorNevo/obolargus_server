@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use time::OffsetDateTime;
 
+use crate::market_data_provider::pacer::RequestPacer;
 use obolargus_core::market_data::config::{DataSourceConfig, RetryConfig};
 use obolargus_core::market_data::error::MarketDataProviderError;
 use obolargus_core::market_data::provider::MarketDataProvider;
@@ -34,6 +35,8 @@ pub struct YahooFinanceProvider {
     display_name: String,
     /// Identifier schemes the provider can answer.
     supported_schemes: Vec<String>,
+    /// Whether the configuration enables this source.
+    enabled: bool,
     /// Numeric priority.
     priority: i32,
     /// Inner `yahoo_finance_api` connector held behind a `Mutex` because
@@ -46,57 +49,6 @@ pub struct YahooFinanceProvider {
     api_key_present: bool,
     /// Exact per-minute request pacing for this source.
     pacer: Option<RequestPacer>,
-}
-
-/// Enforces the configured requests-per-minute budget exactly.
-///
-/// The upstream crate only exposes a per-second limiter, so this small gate
-/// owns the minute window and serializes attempts (the connector itself is
-/// already behind a mutex).
-struct RequestPacer {
-    per_minute: usize,
-    window: Duration,
-    recent: tokio::sync::Mutex<std::collections::VecDeque<tokio::time::Instant>>,
-}
-
-impl RequestPacer {
-    fn new(per_minute: u32) -> Self {
-        Self::with_window(per_minute, Duration::from_secs(60))
-    }
-
-    fn with_window(per_minute: u32, window: Duration) -> Self {
-        Self {
-            per_minute: per_minute as usize,
-            window,
-            recent: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
-        }
-    }
-
-    async fn wait(&self) {
-        if self.per_minute == 0 {
-            return;
-        }
-        let mut recent = self.recent.lock().await;
-        let mut now = tokio::time::Instant::now();
-        while recent
-            .front()
-            .is_some_and(|instant| now.duration_since(*instant) >= self.window)
-        {
-            recent.pop_front();
-        }
-        if recent.len() >= self.per_minute {
-            let oldest = *recent.front().expect("a full window has a front");
-            tokio::time::sleep(self.window.saturating_sub(now.duration_since(oldest))).await;
-            now = tokio::time::Instant::now();
-            while recent
-                .front()
-                .is_some_and(|instant| now.duration_since(*instant) >= self.window)
-            {
-                recent.pop_front();
-            }
-        }
-        recent.push_back(tokio::time::Instant::now());
-    }
 }
 
 impl YahooFinanceProvider {
@@ -130,6 +82,7 @@ impl YahooFinanceProvider {
             source_id: "yahoo_finance".to_string(),
             display_name: "Yahoo Finance".to_string(),
             supported_schemes: config.supported_schemes.clone(),
+            enabled: config.enabled,
             priority: config.priority,
             connector: tokio::sync::Mutex::new(connector),
             retry_config: config.retry.clone(),
@@ -206,7 +159,7 @@ impl MarketDataProvider for YahooFinanceProvider {
     }
 
     fn enabled(&self) -> bool {
-        true
+        self.enabled
     }
 
     fn priority(&self) -> i32 {

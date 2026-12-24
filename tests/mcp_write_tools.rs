@@ -1,6 +1,6 @@
 //! Write-tool tests.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use obolargus_core::imports::session::create_session;

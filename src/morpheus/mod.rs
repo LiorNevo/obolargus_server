@@ -5,6 +5,9 @@ pub mod compaction;
 /// Durable turn executor.
 pub mod engine;
 
+/// HTTP client for the `mcp.call` Morpheus tool.
+pub mod mcp_client;
+
 /// Startup and periodic cleanup.
 pub mod recovery;
 /// Rig failure classification.

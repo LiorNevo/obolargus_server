@@ -12,6 +12,9 @@
 
 #[cfg(test)]
 pub mod mock;
+pub mod pacer;
+pub mod schwab;
+pub mod schwab_oauth;
 pub mod yahoo;
 
 use std::sync::Arc;
@@ -32,6 +35,8 @@ pub fn build_provider_from_config(
     match config.provider_type.as_str() {
         "yahoo_finance" => yahoo::YahooFinanceProvider::build(config)
             .map(|p| Arc::new(p) as Arc<dyn MarketDataProvider + Send + Sync>),
+        "charles_schwab" => schwab::SchwabProvider::build(config)
+            .map(|p| Arc::new(p) as Arc<dyn MarketDataProvider + Send + Sync>),
         other => Err(MarketDataProviderError::Unsupported(format!(
             "unknown provider_type '{other}'"
         ))),
@@ -49,6 +54,14 @@ pub fn build_provider_with_key_presence(
         "yahoo_finance" => {
             let provider = yahoo::YahooFinanceProvider::build(config)?;
             let present = provider.api_key_present();
+            Ok((
+                Arc::new(provider) as Arc<dyn MarketDataProvider + Send + Sync>,
+                present,
+            ))
+        }
+        "charles_schwab" => {
+            let provider = schwab::SchwabProvider::build(config)?;
+            let present = provider.oauth_service().config().credentials_present();
             Ok((
                 Arc::new(provider) as Arc<dyn MarketDataProvider + Send + Sync>,
                 present,

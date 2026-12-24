@@ -52,6 +52,8 @@ pub struct AppState {
     pub morpheus: Arc<morpheus::state::MorpheusState>,
     /// Authentication settings, verifier, actor cache, and token service.
     pub auth: Arc<auth::AuthState>,
+    /// Shared Charles Schwab OAuth/connection service (None when credentials are absent).
+    pub schwab_connection: Option<Arc<market_data_provider::schwab_oauth::SchwabConnectionService>>,
 }
 
 impl AppState {
@@ -73,6 +75,10 @@ impl AppState {
                 .map_err(|error| format!("morpheus state: {error}"))?,
         );
         let auth = Arc::new(auth::AuthState::from_config(&config, pool.clone())?);
+        let schwab_connection =
+            market_data_provider::schwab_oauth::SchwabConnectionService::from_env()
+                .ok()
+                .map(Arc::new);
         Ok(Self {
             config,
             pool,
@@ -80,6 +86,7 @@ impl AppState {
             automation,
             morpheus,
             auth,
+            schwab_connection,
         })
     }
 
@@ -105,6 +112,10 @@ impl AppState {
                 .map_err(|error| format!("morpheus state: {error}"))?,
         );
         let auth = Arc::new(auth::AuthState::from_config(&config, pool.clone())?);
+        let schwab_connection =
+            market_data_provider::schwab_oauth::SchwabConnectionService::from_env()
+                .ok()
+                .map(Arc::new);
         let state = Self {
             config,
             pool,
@@ -112,6 +123,7 @@ impl AppState {
             automation,
             morpheus,
             auth,
+            schwab_connection,
         };
         if let Some(pool) = state.pool.as_ref() {
             auth::bootstrap::run(pool, &state.auth).await?;
@@ -124,7 +136,7 @@ impl AppState {
 /// interactive OpenAPI documentation surfaces.
 pub fn router(state: AppState) -> Router {
     use axum::http::Method;
-    use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName};
+    use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
     use tower_http::cors::{AllowOrigin, CorsLayer};
     use tower_http::trace::TraceLayer;
 
@@ -151,22 +163,15 @@ pub fn router(state: AppState) -> Router {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([
-            AUTHORIZATION,
-            CONTENT_TYPE,
-            ACCEPT,
-            HeaderName::from_static("mcp-protocol-version"),
-            HeaderName::from_static("mcp-session-id"),
-            HeaderName::from_static("last-event-id"),
-        ]);
+        .allow_headers([AUTHORIZATION, CONTENT_TYPE, ACCEPT]);
 
     // Layer order is outermost first: CORS, then default-deny authentication,
-    // then request tracing (innermost). The MCP endpoint is mounted outside
-    // `api_router()` so the REST OpenAPI inventory stays unchanged; the auth
-    // middleware still wraps it because the merge happens before layering.
+    // then request tracing (innermost). The MCP surface is served by the
+    // standalone `obolargus-mcp` service (spec 048); the REST OpenAPI
+    // inventory stays unchanged and the auth middleware wraps every route
+    // because the merge happens before layering.
     api_router
         .merge(docs::swagger_routes(document))
-        .merge(mcp::router(state.clone()))
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn_with_state(
@@ -211,6 +216,10 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::market_data::start_load_range))
         .routes(routes!(routes::data_load::list_domains))
         .routes(routes!(routes::data_load::list_sources))
+        .routes(routes!(routes::provider_connection::get_connection))
+        .routes(routes!(routes::provider_connection::start_connection))
+        .routes(routes!(routes::provider_connection::complete_connection))
+        .routes(routes!(routes::provider_connection::disconnect_connection))
         .routes(routes!(routes::data_load::identifier_search))
         .routes(routes!(routes::data_load::toggle_source))
         .routes(routes!(routes::data_load::list_history_handler))

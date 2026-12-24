@@ -1,6 +1,6 @@
 //! Error-shape and sanitization tests for MCP.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use serde_json::json;
@@ -162,8 +162,150 @@ async fn db_backed_router_errors_are_safe_and_structured() {
 #[tokio::test]
 async fn database_unavailable_returns_audit_unavailable_without_payloads() {
     let state = common::mcp::dev_state(None);
-    let mut session = McpSession::new(state, None);
+    let mut session = McpSession::new(state, Some(common::mcp::TEST_LOCAL_TOKEN));
     session.initialize().await;
     let result = session.call_tool("missing_tool", json!({})).await;
     assert!(is_tool_error(&result, "audit_unavailable"));
+}
+
+#[test]
+fn every_error_mapper_variant_maps_to_a_safe_tool_code() {
+    use obolargus_core::automation::error::AutomationError;
+    use obolargus_core::bx_wealth::BxWealthError;
+    use obolargus_core::domain::DomainError;
+    use obolargus_core::imports::error::ImportError;
+    use obolargus_core::market_data::error::MarketDataProviderError;
+    use obolargus_core::temporal::TemporalError;
+
+    let domain_errors = [
+        DomainError::Validation("bad".into()),
+        DomainError::NotFound {
+            entity: "Asset",
+            id: "1".into(),
+        },
+        DomainError::InvariantViolation {
+            invariant: "i",
+            detail: "d".into(),
+        },
+        DomainError::Immutable {
+            entity: "Asset",
+            field: None,
+        },
+        DomainError::CannotDelete {
+            entity: "Asset",
+            id: "1".into(),
+            reason: "used".into(),
+        },
+        DomainError::UnsupportedEventType {
+            event_type: "dividend".into(),
+        },
+        DomainError::Infrastructure(sqlx::Error::RowNotFound),
+    ];
+    for error in domain_errors {
+        let mapped = error::domain(error);
+        assert!(!mapped.code.is_empty());
+        assert!(!mapped.message.is_empty());
+    }
+
+    let temporal_errors = [
+        TemporalError::InvalidTime {
+            detail: "bad".into(),
+        },
+        TemporalError::UnknownSubject {
+            subject: "asset".into(),
+            id: "1".into(),
+        },
+        TemporalError::NoValue {
+            subject: "asset".into(),
+            at: "now".into(),
+        },
+        TemporalError::ConflictingAppend {
+            identity: "id".into(),
+        },
+        TemporalError::UnknownFactType {
+            fact_type: "x".into(),
+        },
+        TemporalError::InvalidSubject {
+            subject: "x".into(),
+        },
+        TemporalError::InvalidFactValue {
+            fact_type: "x".into(),
+            detail: "bad".into(),
+        },
+        TemporalError::UnsupportedInterval {
+            requested: 1,
+            stored: vec![60],
+        },
+        TemporalError::OutsideRetention { window: "w".into() },
+    ];
+    for error in temporal_errors {
+        assert!(!error::temporal(error).code.is_empty());
+    }
+
+    let import_errors = [
+        ImportError::Validation("bad".into()),
+        ImportError::NotFound("x".into()),
+        ImportError::Conflict("x".into()),
+        ImportError::Unsupported("x".into()),
+        ImportError::NotConfigured("VAR"),
+        ImportError::Storage("secret".into()),
+    ];
+    for error in import_errors {
+        assert!(!error::imports(error).code.is_empty());
+    }
+
+    let automation_errors = [
+        AutomationError::Validation("x".into()),
+        AutomationError::NotFound("x".into()),
+        AutomationError::Conflict("x".into()),
+        AutomationError::Unsupported("x".into()),
+        AutomationError::PayloadTooLarge("x".into()),
+        AutomationError::Infrastructure("x".into()),
+        AutomationError::Internal("x".into()),
+    ];
+    for error in automation_errors {
+        assert!(!error::automation(error).code.is_empty());
+    }
+
+    let bx_errors = [
+        BxWealthError::OwnerDenied("x".into()),
+        BxWealthError::NotFound("x".into()),
+        BxWealthError::Conflict("x".into()),
+        BxWealthError::Validation("x".into()),
+        BxWealthError::StorageFailure("x".into()),
+    ];
+    for error in bx_errors {
+        assert!(!error::bx_wealth(error).code.is_empty());
+    }
+
+    assert_eq!(
+        error::market_data(MarketDataProviderError::Validation("bad".into())).code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        error::market_data(MarketDataProviderError::InvalidInput("bad".into())).code,
+        "service_unavailable"
+    );
+    assert_eq!(
+        error::database("test", sqlx::Error::RowNotFound).code,
+        "service_unavailable"
+    );
+
+    struct FailingSerialize;
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("cannot serialize"))
+        }
+    }
+    assert_eq!(
+        error::to_json("test", &FailingSerialize).unwrap_err().code,
+        "service_unavailable"
+    );
+    let success = error::success_result(json!({ "ok": true }));
+    assert_eq!(success.is_error, Some(false));
+    assert!(success.structured_content.is_some());
+    let conflict = ToolError::conflict("conflict").with_details(json!({ "why": "x" }));
+    assert_eq!(conflict.code, "conflict");
+    assert_eq!(ToolError::forbidden("no").code, "forbidden");
+    assert_eq!(ToolError::not_found("missing").code, "not_found");
 }

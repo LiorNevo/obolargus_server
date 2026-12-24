@@ -51,11 +51,30 @@ pub struct MorpheusState {
     pub provider: RigRuntime,
     /// Per-actor message send limiter.
     pub send_limiter: RateLimiter,
+    /// Endpoint of the standalone MCP service used by the `mcp.call` tool.
+    pub mcp_url: String,
 }
+
+/// Default MCP service endpoint used when `MCP_URL` is not set.
+pub const DEFAULT_MCP_URL: &str = "http://127.0.0.1:8090/api/mcp";
 
 impl MorpheusState {
     /// Builds the state from configuration.
     pub fn new(config: &AppConfig) -> Result<Self, MorpheusError> {
+        let mcp_url = std::env::var("MCP_URL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_MCP_URL.to_string());
+        Self::new_with_mcp_url(config, mcp_url)
+    }
+
+    /// Builds the state with an explicit MCP service endpoint (tests and
+    /// non-default local ports).
+    pub fn new_with_mcp_url(
+        config: &AppConfig,
+        mcp_url: impl Into<String>,
+    ) -> Result<Self, MorpheusError> {
         let catalog = build_catalog(&config.morpheus_tool_catalog)?;
         let surfaces = SurfaceCatalog::load(
             &config.morpheus_surface_excluded,
@@ -87,6 +106,7 @@ impl MorpheusState {
                 Duration::from_secs(60),
             ),
             provider: RigRuntime::new(config)?,
+            mcp_url: mcp_url.into(),
         })
     }
 
@@ -208,8 +228,8 @@ mod tests {
 
     #[test]
     fn catalog_builds_all_empty_and_selected() {
-        assert_eq!(build_catalog("all").expect("all").specs().len(), 4);
-        assert_eq!(build_catalog("  ").expect("empty").specs().len(), 4);
+        assert_eq!(build_catalog("all").expect("all").specs().len(), 5);
+        assert_eq!(build_catalog("  ").expect("empty").specs().len(), 5);
         assert_eq!(
             build_catalog("assets.search,market_data.lookup")
                 .expect("selected")

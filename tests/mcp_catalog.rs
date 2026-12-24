@@ -1,9 +1,8 @@
-//! Catalog and REST-inventory contract tests for MCP.
+//! Catalog contract tests for the extracted MCP service.
 
 use std::collections::BTreeSet;
 
 use obolargus_server::mcp::catalog;
-use obolargus_server::openapi_document;
 use serde_json::Value;
 
 const EXPECTED_TOOLS: &[&str] = &[
@@ -18,6 +17,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "market_data_sources_list",
     "market_data_history_list",
     "market_data_lookup",
+    "market_data_source_connect_start",
+    "market_data_source_connect_complete",
+    "market_data_source_disconnect",
     "temporal_fact_get",
     "temporal_fact_history",
     "imports_session_list",
@@ -174,6 +176,21 @@ const TOOL_TEST_COVERAGE: &[(&str, &str, &str)] = &[
         "write_tools_succeed",
         "write_tool_failures",
     ),
+    (
+        "market_data_source_connect_start",
+        "mcp_connection_tools_succeed",
+        "mcp_connection_tools_fail",
+    ),
+    (
+        "market_data_source_connect_complete",
+        "mcp_connection_tools_succeed",
+        "mcp_connection_tools_fail",
+    ),
+    (
+        "market_data_source_disconnect",
+        "mcp_connection_tools_succeed",
+        "mcp_connection_tools_fail",
+    ),
 ];
 
 #[test]
@@ -271,6 +288,9 @@ fn annotations_match_read_and_write_classification() {
                 | "imports_session_commit"
                 | "imports_session_discard"
                 | "automation_flow_create"
+                | "market_data_source_connect_start"
+                | "market_data_source_connect_complete"
+                | "market_data_source_disconnect"
         );
         assert_eq!(
             spec.annotations.read_only, !write_tool,
@@ -302,6 +322,7 @@ fn every_tool_has_success_and_failure_test_coverage() {
         include_str!("mcp_read_data.rs"),
         include_str!("mcp_read_owned.rs"),
         include_str!("mcp_write_tools.rs"),
+        include_str!("mcp_market_data_connection.rs"),
     ]
     .join("\n");
     for (_, success, failure) in TOOL_TEST_COVERAGE {
@@ -314,23 +335,4 @@ fn every_tool_has_success_and_failure_test_coverage() {
             "referenced failure test {failure} is missing"
         );
     }
-}
-
-#[test]
-fn openapi_inventory_is_unchanged_and_excludes_mcp() {
-    let document = openapi_document();
-    let value = serde_json::to_value(&document).expect("document json");
-    let paths = value["paths"].as_object().expect("paths");
-    let mut count = 0usize;
-    for (path, item) in paths {
-        assert_ne!(path, "/api/mcp", "MCP route must not enter OpenAPI");
-        for method in [
-            "get", "post", "put", "patch", "delete", "head", "options", "trace",
-        ] {
-            if item.get(method).is_some() {
-                count += 1;
-            }
-        }
-    }
-    assert_eq!(count, 137, "REST operation inventory changed");
 }

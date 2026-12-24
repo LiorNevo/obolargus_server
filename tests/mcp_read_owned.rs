@@ -1,6 +1,6 @@
 //! Read-tool tests for owned, BX Wealth, allocation, and automation tools.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use std::str::FromStr;

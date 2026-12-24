@@ -171,7 +171,10 @@ impl ActorStore {
         }
     }
 
-    async fn find_by_email(&self, email: &str) -> Result<Option<ActorRecord>, ActorError> {
+    pub(crate) async fn find_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<ActorRecord>, ActorError> {
         match self {
             Self::Postgres(pool) => sqlx::query_as::<_, ActorRecord>(
                 "SELECT id, google_sub, email FROM actors WHERE lower(email) = lower($1)",

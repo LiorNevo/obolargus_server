@@ -38,6 +38,19 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("delete", "/api/market-data/calendar-assignments/{id}"),
     ("get", "/api/data-load/domains"),
     ("get", "/api/data-load/sources"),
+    ("get", "/api/data-load/providers/charles_schwab/connection"),
+    (
+        "post",
+        "/api/data-load/providers/charles_schwab/connection/start",
+    ),
+    (
+        "post",
+        "/api/data-load/providers/charles_schwab/connection/complete",
+    ),
+    (
+        "delete",
+        "/api/data-load/providers/charles_schwab/connection",
+    ),
     ("get", "/api/data-load/identifier-search"),
     ("patch", "/api/data-load/sources/{source_id}"),
     ("get", "/api/data-load/history"),
@@ -416,6 +429,20 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
             let expected: BTreeSet<&str> = match (*method, *path) {
                 ("get", "/api/data-load/domains") => ["200"].into_iter().collect(),
                 ("get", "/api/data-load/sources") => ["200", "400"].into_iter().collect(),
+                ("get", "/api/data-load/providers/charles_schwab/connection") => {
+                    ["200", "401"].into_iter().collect()
+                }
+                ("post", "/api/data-load/providers/charles_schwab/connection/start") => {
+                    ["200", "401", "403", "503"].into_iter().collect()
+                }
+                ("post", "/api/data-load/providers/charles_schwab/connection/complete") => {
+                    ["200", "400", "401", "403", "502", "503"]
+                        .into_iter()
+                        .collect()
+                }
+                ("delete", "/api/data-load/providers/charles_schwab/connection") => {
+                    ["200", "401", "403", "503"].into_iter().collect()
+                }
                 ("patch", "/api/data-load/sources/{source_id}") => {
                     ["200", "400", "403", "404", "409", "500", "503"]
                         .into_iter()

@@ -1,6 +1,6 @@
 //! Durable audit integration tests for MCP tool invocations.
 
-#[path = "common/mod.rs"]
+#[path = "mcp_support/mod.rs"]
 mod common;
 
 use std::str::FromStr;

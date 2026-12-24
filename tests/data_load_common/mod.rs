@@ -88,6 +88,7 @@ pub fn state_with(
             obolargus_server::morpheus::state::MorpheusState::new(&config).expect("morpheus"),
         ),
         auth: Arc::new(obolargus_server::auth::AuthState::dev()),
+        schwab_connection: None,
     }
 }
 

@@ -42,13 +42,55 @@ pub fn tools_payload(catalog: &ToolCatalog) -> Value {
                 "type": "function",
                 "function": {
                     "name": spec.id.replace('.', "__"),
-                    "description": format!("{} ({})", spec.description, spec.display_name),
+                    "description": tool_description(spec),
                     "parameters": spec.parameters,
                 }
             })
         })
         .collect();
     Value::Array(items)
+}
+
+/// Tool description enriched with the live MCP catalog for `mcp.call`.
+fn tool_description(spec: &obolargus_core::morpheus::tools::ToolSpec) -> String {
+    if spec.id == "mcp.call" {
+        format!(
+            "{} Available MCP tools (exclamation marks required arguments): {}",
+            spec.description,
+            mcp_catalog_summary()
+        )
+    } else {
+        format!("{} ({})", spec.description, spec.display_name)
+    }
+}
+
+fn mcp_catalog_summary() -> String {
+    crate::mcp::catalog::all()
+        .iter()
+        .map(|spec| {
+            let required: Vec<&str> = spec.input_schema["required"]
+                .as_array()
+                .map(|values| values.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let args: Vec<String> = spec.input_schema["properties"]
+                .as_object()
+                .map(|properties| {
+                    properties
+                        .keys()
+                        .map(|key| {
+                            if required.contains(&key.as_str()) {
+                                format!("{key}!")
+                            } else {
+                                key.clone()
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!("{}({}): {}", spec.name, args.join(","), spec.description)
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Adds the synthetic skill-load tool when the turn has a catalog.
@@ -184,6 +226,7 @@ pub async fn execute(
         "market_data.lookup" => market_lookup(state, arguments).await?,
         "market_data.load" => market_load(state, pool, owner_id, arguments).await?,
         "data_load.history" => data_load_history(state, pool, owner_id, arguments).await?,
+        "mcp.call" => mcp_call(state, owner_id, arguments).await?,
         other => {
             return Err(MorpheusError::tool(
                 ErrorCode::ToolFailed,
@@ -204,6 +247,31 @@ pub async fn execute(
         }
     }
     Ok(outcome)
+}
+
+async fn mcp_call(
+    state: &AppState,
+    owner_id: &str,
+    arguments: &Value,
+) -> Result<ToolOutcome, MorpheusError> {
+    let tool = arguments
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            MorpheusError::tool(ErrorCode::ToolInvalidArguments, "tool must be non-empty")
+        })?;
+    let call_args = arguments
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let data = crate::morpheus::mcp_client::call_tool(state, owner_id, tool, &call_args).await?;
+    Ok(ToolOutcome {
+        summary: format!("MCP tool {tool} completed"),
+        data,
+        truncated: false,
+    })
 }
 
 async fn assets_search(

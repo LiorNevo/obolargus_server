@@ -14,6 +14,7 @@ pub mod market_data;
 pub mod morpheus;
 pub mod portfolio_transfers;
 pub mod portfolios;
+pub mod provider_connection;
 pub mod temporal;
 
 use axum::Json;
