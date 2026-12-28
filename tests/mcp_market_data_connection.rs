@@ -36,6 +36,7 @@ fn service(server: &MockServer, token_path: std::path::PathBuf) -> SchwabConnect
         authorize_url: format!("{}/oauth/authorize", server.uri()),
         token_url: format!("{}/oauth/token", server.uri()),
         market_data_base_url: format!("{}/marketdata/v1", server.uri()),
+        trader_base_url: format!("{}/trader/v1", server.uri()),
     });
     SchwabConnectionService::new(config).expect("service")
 }
@@ -60,6 +61,7 @@ fn state_with(server: &MockServer, token_path: std::path::PathBuf) -> std::sync:
                 authorize_url: format!("{}/oauth/authorize", server.uri()),
                 token_url: format!("{}/oauth/token", server.uri()),
                 market_data_base_url: format!("{}/marketdata/v1", server.uri()),
+                trader_base_url: format!("{}/trader/v1", server.uri()),
             }),
         )
         .expect("provider"),
@@ -225,4 +227,134 @@ async fn mcp_lookup_returns_skip_notice_for_unconnected_schwab() {
         Value::String("not_connected".into())
     );
     let _ = SourceConnectionState::NotConnected;
+}
+
+fn seed_account_token(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let now = chrono::Utc::now();
+    let body = json!({
+        "version": 1,
+        "provider": "charles_schwab",
+        "state": "connected",
+        "access_token": "account-access",
+        "refresh_token": "account-refresh",
+        "token_type": "Bearer",
+        "scope": "api",
+        "connected_at": now,
+        "access_expires_at": now + chrono::Duration::minutes(30),
+        "refresh_expires_at": now + chrono::Duration::days(7),
+        "updated_at": now,
+        "message": null
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn mcp_account_tools_succeed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/trader/v1/accounts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "securitiesAccount": { "accountNumber": "12345678", "type": "CASH", "positions": [
+                { "instrument": { "symbol": "MCD" }, "longQuantity": 1.0, "marketValue": 287.03 }
+            ] } }
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/trader/v1/accounts/accountNumbers"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "accountNumber": "12345678", "hashValue": "HASH123" }
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/trader/v1/accounts/HASH123/transactions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "activityId": 1, "accountNumber": "12345678", "type": "TRADE", "tradeDate": "2026-12-17" }
+        ])))
+        .mount(&server)
+        .await;
+    let token_path = temp_path("account-success");
+    seed_account_token(&token_path);
+    let state = state_with(&server, token_path);
+    let auth = owner();
+
+    let accounts = market_data::charles_schwab_accounts_list(&ToolContext {
+        state: &state,
+        auth: &auth,
+        args: &Map::new(),
+    })
+    .await
+    .expect("accounts");
+    assert_eq!(
+        accounts["items"][0]["securitiesAccount"]["accountNumber"],
+        "12345678"
+    );
+
+    let mut args = Map::new();
+    args.insert("start_date".into(), json!("2026-01-01"));
+    args.insert("end_date".into(), json!("2026-12-26"));
+    let transactions = market_data::charles_schwab_transactions_list(&ToolContext {
+        state: &state,
+        auth: &auth,
+        args: &args,
+    })
+    .await
+    .expect("transactions");
+    assert_eq!(transactions["items"][0]["activityId"], 1);
+
+    let mut filtered = args.clone();
+    filtered.insert("account_number".into(), json!("12345678"));
+    let transactions = market_data::charles_schwab_transactions_list(&ToolContext {
+        state: &state,
+        auth: &auth,
+        args: &filtered,
+    })
+    .await
+    .expect("filtered transactions");
+    assert_eq!(transactions["items"][0]["activityId"], 1);
+}
+
+#[tokio::test]
+async fn mcp_account_tools_fail() {
+    let server = MockServer::start().await;
+    let state = state_with(&server, temp_path("account-fail"));
+    let auth = owner();
+
+    let err = market_data::charles_schwab_accounts_list(&ToolContext {
+        state: &state,
+        auth: &auth,
+        args: &Map::new(),
+    })
+    .await
+    .expect_err("missing token");
+    assert_eq!(err.code, "service_unavailable");
+
+    let mut bad_account = Map::new();
+    bad_account.insert("start_date".into(), json!("2026-01-01"));
+    bad_account.insert("end_date".into(), json!("2026-12-26"));
+    bad_account.insert("account_number".into(), json!("not-a-number"));
+    let err = market_data::charles_schwab_transactions_list(&ToolContext {
+        state: &state,
+        auth: &auth,
+        args: &bad_account,
+    })
+    .await
+    .expect_err("bad account");
+    assert_eq!(err.code, "invalid_arguments");
+
+    let mut bad_range = Map::new();
+    bad_range.insert("start_date".into(), json!("2025-01-01"));
+    bad_range.insert("end_date".into(), json!("2026-12-26"));
+    let err = market_data::charles_schwab_transactions_list(&ToolContext {
+        state: &state,
+        auth: &auth,
+        args: &bad_range,
+    })
+    .await
+    .expect_err("range too wide");
+    assert_eq!(err.code, "invalid_arguments");
 }

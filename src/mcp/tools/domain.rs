@@ -156,6 +156,36 @@ pub async fn position_list(ctx: &ToolContext<'_>) -> Result<Value, ToolError> {
     pagination.envelope(items, total)
 }
 
+pub async fn portfolio_events_list(ctx: &ToolContext<'_>) -> Result<Value, ToolError> {
+    let pool = ctx.pool()?;
+    let portfolio_id = optional_uuid(ctx.args, "portfolio_id")?;
+    let pagination = Pagination::from_args(ctx.args)?;
+    let (rows, total) = obolargus_core::domain::event::list_events(
+        pool,
+        portfolio_id.map(PortfolioId::from_uuid),
+        pagination.limit,
+        pagination.offset,
+    )
+    .await
+    .map_err(error::domain)?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|event| {
+            json!({
+                "id": event.id,
+                "event_type": event.event_type,
+                "effective_date": event.effective_date,
+                "quantity_delta": event.quantity_delta.to_string(),
+                "recorded_at": event.recorded_at,
+                "portfolio_id": event.portfolio_id,
+                "asset_id": event.asset_id,
+                "to_portfolio_id": event.to_portfolio_id,
+            })
+        })
+        .collect();
+    pagination.envelope(items, total)
+}
+
 pub async fn issuer_list(ctx: &ToolContext<'_>) -> Result<Value, ToolError> {
     let pool = ctx.pool()?;
     let pagination = Pagination::from_args(ctx.args)?;

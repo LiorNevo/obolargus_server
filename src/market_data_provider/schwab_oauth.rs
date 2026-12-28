@@ -32,6 +32,8 @@ pub const DEFAULT_AUTHORIZE_URL: &str = "https://api.schwabapi.com/v1/oauth/auth
 pub const DEFAULT_TOKEN_URL: &str = "https://api.schwabapi.com/v1/oauth/token";
 /// Default Schwab market-data API base.
 pub const DEFAULT_MARKET_DATA_BASE_URL: &str = "https://api.schwabapi.com/marketdata/v1";
+/// Default Schwab trader/account API base.
+pub const DEFAULT_TRADER_BASE_URL: &str = "https://api.schwabapi.com/trader/v1";
 /// Provider identifier used in configuration/tool calls.
 pub const PROVIDER_TYPE: &str = "charles_schwab";
 /// Pending authorization flow TTL.
@@ -47,6 +49,8 @@ pub struct SchwabEndpoints {
     pub token_url: String,
     /// Market-data API base URL (no trailing slash).
     pub market_data_base_url: String,
+    /// Trader/account API base URL (no trailing slash).
+    pub trader_base_url: String,
 }
 
 impl Default for SchwabEndpoints {
@@ -55,6 +59,7 @@ impl Default for SchwabEndpoints {
             authorize_url: DEFAULT_AUTHORIZE_URL.to_string(),
             token_url: DEFAULT_TOKEN_URL.to_string(),
             market_data_base_url: DEFAULT_MARKET_DATA_BASE_URL.to_string(),
+            trader_base_url: DEFAULT_TRADER_BASE_URL.to_string(),
         }
     }
 }
@@ -1141,6 +1146,109 @@ impl SchwabConnectionService {
     pub(crate) fn http(&self) -> reqwest::Client {
         self.http.clone()
     }
+
+    /// Fetches a Charles Schwab trader/account endpoint as JSON, refreshing
+    /// once on 401 and marking reconnect-required on a second 401.
+    ///
+    /// Implements FR-010..FR-019 / FR-035..FR-037 of `specs/049-charles-schwab-data-source/spec.md`.
+    pub async fn get_trader_json(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<serde_json::Value, MarketDataProviderError> {
+        let base = self.config.endpoints.trader_base_url.trim_end_matches('/');
+        let mut url = reqwest::Url::parse(&format!("{base}{path}")).map_err(|_| {
+            MarketDataProviderError::Infrastructure(
+                "Charles Schwab trader URL is invalid".to_string(),
+            )
+        })?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in query {
+                pairs.append_pair(key, value);
+            }
+        }
+        let token = self.access_token().await?;
+        let (status, retry_after, text) = self.send_trader_get(url.clone(), &token).await?;
+        let (status, retry_after, text) = if status == reqwest::StatusCode::UNAUTHORIZED {
+            let refreshed = self.force_refresh().await?;
+            let result = self.send_trader_get(url, &refreshed).await?;
+            if result.0 == reqwest::StatusCode::UNAUTHORIZED {
+                let _ = self
+                    .mark_reconnect_required(
+                        "Charles Schwab rejected the access token; reconnect required.",
+                    )
+                    .await;
+                return Err(MarketDataProviderError::Unauthorized(
+                    "Charles Schwab rejected the access token; reconnect required.".to_string(),
+                ));
+            }
+            result
+        } else {
+            (status, retry_after, text)
+        };
+        if status.is_success() {
+            return serde_json::from_str(&text).map_err(|_| {
+                MarketDataProviderError::Infrastructure(
+                    "Charles Schwab returned malformed JSON".to_string(),
+                )
+            });
+        }
+        match status.as_u16() {
+            400 => Err(MarketDataProviderError::InvalidInput(
+                "Charles Schwab rejected the request as invalid".to_string(),
+            )),
+            401 | 403 => Err(MarketDataProviderError::Unauthorized(
+                "Charles Schwab rejected authorization; reconnect required.".to_string(),
+            )),
+            404 => Err(MarketDataProviderError::NotFound(
+                "Charles Schwab returned no data for the account".to_string(),
+            )),
+            429 => Err(MarketDataProviderError::RateLimited {
+                msg: "Charles Schwab rate limited the request".to_string(),
+                retry_after,
+            }),
+            500..=599 => Err(MarketDataProviderError::Transient(format!(
+                "Charles Schwab upstream error ({})",
+                status.as_u16()
+            ))),
+            _ => Err(MarketDataProviderError::Infrastructure(format!(
+                "Charles Schwab returned status {}",
+                status.as_u16()
+            ))),
+        }
+    }
+
+    async fn send_trader_get(
+        &self,
+        url: reqwest::Url,
+        token: &str,
+    ) -> Result<(reqwest::StatusCode, Option<Duration>, String), MarketDataProviderError> {
+        let response = self
+            .http
+            .get(url)
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .send()
+            .await
+            .map_err(|_| {
+                MarketDataProviderError::Transient(
+                    "Charles Schwab account request failed".to_string(),
+                )
+            })?;
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let text = response.text().await.map_err(|_| {
+            MarketDataProviderError::Transient(
+                "Charles Schwab account response could not be read".to_string(),
+            )
+        })?;
+        Ok((status, retry_after, text))
+    }
 }
 
 #[cfg(test)]
@@ -1161,6 +1269,7 @@ mod tests {
             authorize_url: format!("{base}/oauth/authorize"),
             token_url: format!("{base}/oauth/token"),
             market_data_base_url: format!("{base}/marketdata/v1"),
+            trader_base_url: format!("{base}/trader/v1"),
         })
     }
 

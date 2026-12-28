@@ -63,6 +63,7 @@ async fn execute_handler(spec: &ToolSpec, ctx: &ToolContext<'_>) -> Result<Value
         "asset_get" => domain::asset_get(ctx).await,
         "portfolio_get" => domain::portfolio_get(ctx).await,
         "position_list" => domain::position_list(ctx).await,
+        "portfolio_events_list" => domain::portfolio_events_list(ctx).await,
         "issuer_list" => domain::issuer_list(ctx).await,
         "rule_list" => domain::rule_list(ctx).await,
         "market_data_sources_list" => market_data::market_data_sources_list(ctx).await,
@@ -75,6 +76,10 @@ async fn execute_handler(spec: &ToolSpec, ctx: &ToolContext<'_>) -> Result<Value
             market_data::market_data_source_connect_complete(ctx).await
         }
         "market_data_source_disconnect" => market_data::market_data_source_disconnect(ctx).await,
+        "charles_schwab_accounts_list" => market_data::charles_schwab_accounts_list(ctx).await,
+        "charles_schwab_transactions_list" => {
+            market_data::charles_schwab_transactions_list(ctx).await
+        }
         "temporal_fact_get" => temporal::temporal_fact_get(ctx).await,
         "temporal_fact_history" => temporal::temporal_fact_history(ctx).await,
         "imports_session_list" => imports::imports_session_list(ctx).await,

@@ -20,6 +20,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "market_data_source_connect_start",
     "market_data_source_connect_complete",
     "market_data_source_disconnect",
+    "charles_schwab_accounts_list",
+    "charles_schwab_transactions_list",
+    "portfolio_events_list",
     "temporal_fact_get",
     "temporal_fact_history",
     "imports_session_list",
@@ -191,6 +194,21 @@ const TOOL_TEST_COVERAGE: &[(&str, &str, &str)] = &[
         "mcp_connection_tools_succeed",
         "mcp_connection_tools_fail",
     ),
+    (
+        "charles_schwab_accounts_list",
+        "mcp_account_tools_succeed",
+        "mcp_account_tools_fail",
+    ),
+    (
+        "charles_schwab_transactions_list",
+        "mcp_account_tools_succeed",
+        "mcp_account_tools_fail",
+    ),
+    (
+        "portfolio_events_list",
+        "read_data_tools_succeed",
+        "read_data_failures",
+    ),
 ];
 
 #[test]
@@ -226,6 +244,7 @@ fn catalog_has_exact_unique_names_and_domains() {
         "bx_wealth_",
         "portfolio_allocation_",
         "automation_",
+        "charles_schwab_",
     ];
     for prefix in prefixes {
         assert!(

@@ -8,7 +8,7 @@ use std::str::FromStr;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
 use obolargus_core::common::tx_pool;
-use obolargus_core::domain::id::{DomainId, PortfolioId};
+use obolargus_core::domain::id::{AssetId, DomainId, PortfolioId};
 use obolargus_core::imports::session::ImportRecord;
 use obolargus_core::portfolio_allocations::apply_position_with_source;
 use obolargus_core::portfolio_tree::{
@@ -81,12 +81,33 @@ fn position_record(owner: &str, known_at: DateTime<Utc>) -> ImportRecord {
     }
 }
 
-async fn seed_portfolio_value(pool: &PgPool, portfolio_id: Uuid, value: &str, remaining: &str) {
+async fn seed_position_value(pool: &PgPool, portfolio_id: Uuid, value: &str, remaining: &str) {
+    let asset = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO assets (id, asset_type, display_name, currency)
+         VALUES ($1, 'stock', 'Position asset', 'USD')",
+    )
+    .bind(asset)
+    .execute(pool)
+    .await
+    .expect("asset");
+    sqlx::query(
+        "INSERT INTO position_history
+             (id, portfolio_id, asset_id, valid_at, known_at, quantity, source, event_id)
+         VALUES ($1, $2, $3, '2025-03-31T00:00:00Z', '2025-04-01T00:00:00Z',
+                 1, 'test:position', NULL)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(portfolio_id)
+    .bind(asset)
+    .execute(pool)
+    .await
+    .expect("position");
     write_fact(
         pool,
         FactInput {
-            subject: FactSubject::Portfolio(PortfolioId::from_uuid(portfolio_id)),
-            fact_type: "portfolio_value".to_string(),
+            subject: FactSubject::Asset(AssetId::from_uuid(asset)),
+            fact_type: "nav".to_string(),
             valid_at: valid("2025-03-31"),
             known_at: known("2025-04-01T00:00:00Z"),
             source: "test:valuation".to_string(),
@@ -164,7 +185,7 @@ async fn shared_interest_nets_household_and_nadav_tree_without_double_counting()
     .await
     .expect("recipient")
     .portfolio_id;
-    seed_portfolio_value(&pool, bx_id, "1000", "1000").await;
+    seed_position_value(&pool, bx_id, "300", "1000").await;
 
     let record = position_record(&owner, instant("2026-02-01T00:00:00Z"));
     let mut tx = pool.begin().await.expect("tx");
@@ -234,13 +255,13 @@ async fn shared_interest_nets_household_and_nadav_tree_without_double_counting()
     assert_eq!(allocation["realized_value"], "100");
     assert!(detail["activity"].is_null());
 
-    // Earlier knowledge keeps the valuation out while remaining capital stays
-    // visible, and the source is not netted by an unknown allocation value.
+    // Earlier knowledge excludes the later allocation position while the
+    // source position remains visible.
     let early = get_portfolios(&state, &token, "?as_of=2025-03-31&known_as_of=2025-06-01").await;
     assert!(find_node(early["roots"].as_array().unwrap(), "Nadav").unwrap()["value"].is_null());
     assert_eq!(
         find_node(early["roots"].as_array().unwrap(), "BX Wealth").unwrap()["value"],
-        "1000"
+        "300"
     );
 
     // Another owner sees only their own empty three-root tree.
@@ -276,7 +297,7 @@ async fn destination_patch_and_share_mapping_commit_allocate_across_roots() {
     .await
     .expect("recipient")
     .portfolio_id;
-    seed_portfolio_value(&pool, nevo, "1000", "1000").await;
+    seed_position_value(&pool, nevo, "300", "1000").await;
 
     let response = common::auth::send(
         &state,

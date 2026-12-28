@@ -14,6 +14,7 @@
 pub mod mock;
 pub mod pacer;
 pub mod schwab;
+pub mod schwab_accounts;
 pub mod schwab_oauth;
 pub mod yahoo;
 

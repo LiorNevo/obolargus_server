@@ -190,6 +190,20 @@ fn build_catalog() -> Vec<ToolSpec> {
             Scope::Authenticated,
         ),
         spec(
+            "portfolio_events_list",
+            "List portfolio events across all portfolios or one portfolio, newest first.",
+            schema(
+                json!({
+                    "portfolio_id": uuid_prop(),
+                    "limit": limit_prop(),
+                    "offset": offset_prop(),
+                }),
+                &[],
+            ),
+            read_annotations(),
+            Scope::Authenticated,
+        ),
+        spec(
             "issuer_list",
             "List issuers with bounded pagination.",
             schema(pagination.clone(), &[]),
@@ -274,6 +288,27 @@ fn build_catalog() -> Vec<ToolSpec> {
                 &["provider"],
             ),
             write_annotations(true, true),
+            Scope::PrimaryOwner,
+        ),
+        spec(
+            "charles_schwab_accounts_list",
+            "List linked Charles Schwab brokerage accounts with balances and positions.",
+            schema(json!({}), &[]),
+            read_annotations(),
+            Scope::PrimaryOwner,
+        ),
+        spec(
+            "charles_schwab_transactions_list",
+            "List Charles Schwab account transactions across all linked accounts or one account.",
+            schema(
+                json!({
+                    "account_number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "start_date": date_prop(),
+                    "end_date": date_prop(),
+                }),
+                &["start_date", "end_date"],
+            ),
+            read_annotations(),
             Scope::PrimaryOwner,
         ),
         // Temporal facts.

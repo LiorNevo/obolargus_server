@@ -50,6 +50,11 @@ async fn read_data_tools_succeed() {
     assert_eq!(history["limit"], 10);
     assert_eq!(history["offset"], 0);
 
+    let events = session
+        .call_tool_data("portfolio_events_list", json!({ "limit": 10 }))
+        .await;
+    assert!(events["items"].is_array());
+
     let lookup = session
         .call_tool_data("market_data_lookup", json!({ "query": "AAPL" }))
         .await;
@@ -100,6 +105,7 @@ async fn read_data_failures() {
         "market_data_sources_list",
         "market_data_history_list",
         "market_data_lookup",
+        "portfolio_events_list",
         "temporal_fact_get",
         "temporal_fact_history",
     ] {

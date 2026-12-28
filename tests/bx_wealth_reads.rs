@@ -6,6 +6,7 @@
 mod common;
 
 use axum::http::StatusCode;
+use obolargus_core::domain::id::{AssetId, DomainId};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -126,6 +127,7 @@ struct Fixture {
     root: Uuid,
     strategy: Uuid,
     fund_portfolio: Uuid,
+    fund_asset: Uuid,
     bx_units: Uuid,
     bx_asset: Uuid,
     document: Uuid,
@@ -141,6 +143,7 @@ async fn seed(pool: &PgPool) -> Fixture {
     let root = Uuid::new_v4();
     let strategy = Uuid::new_v4();
     let fund_portfolio = Uuid::new_v4();
+    let fund_asset = Uuid::new_v4();
     let bx_units = Uuid::new_v4();
     let bx_asset = Uuid::new_v4();
     let document = Uuid::new_v4();
@@ -404,12 +407,51 @@ async fn seed(pool: &PgPool) -> Fixture {
     obolargus_core::bx_wealth::temporal_backfill::project_bx_temporal(pool)
         .await
         .expect("project BX temporal");
+    sqlx::query(
+        "INSERT INTO assets (id, asset_type, display_name, currency)
+         VALUES ($1, 'private_equity_fund_interest', 'BREP X position', 'USD')",
+    )
+    .bind(fund_asset)
+    .execute(pool)
+    .await
+    .expect("fund asset");
+    sqlx::query(
+        "INSERT INTO position_history
+             (id, portfolio_id, asset_id, valid_at, known_at, quantity, source, event_id)
+         VALUES (gen_random_uuid(), $1, $2, '2026-09-30T00:00:00Z',
+                 '2026-11-01T00:00:00Z', 1, 'test:fund-position', NULL)",
+    )
+    .bind(fund_portfolio)
+    .bind(fund_asset)
+    .execute(pool)
+    .await
+    .expect("fund position");
+    obolargus_core::temporal::write_fact(
+        pool,
+        obolargus_core::temporal::FactInput {
+            subject: obolargus_core::temporal::FactSubject::Asset(AssetId::from_uuid(fund_asset)),
+            fact_type: "nav".to_string(),
+            valid_at: obolargus_core::portfolio_tree::parse_valid(Some("2026-09-30"))
+                .expect("valid"),
+            known_at: obolargus_core::temporal::KnownAt::new(
+                "2026-11-01T00:00:00Z".parse().expect("instant"),
+            )
+            .expect("known"),
+            source: "test:fund-position".to_string(),
+            value: obolargus_core::temporal::FactValue::Decimal {
+                value: rust_decimal::Decimal::from(65700),
+            },
+        },
+    )
+    .await
+    .expect("fund nav");
     Fixture {
         dataset,
         fund,
         root,
         strategy,
         fund_portfolio,
+        fund_asset,
         bx_units,
         bx_asset,
         document,
@@ -443,6 +485,39 @@ async fn cleanup(pool: &PgPool, fixture: &Fixture) {
         .ok();
     sqlx::query("DELETE FROM bx_bx_equity_snapshots WHERE id = $1")
         .bind(fixture.bx_snapshot)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM market_observations WHERE asset_id = $1")
+        .bind(fixture.fund_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM position_history WHERE asset_id = $1")
+        .bind(fixture.fund_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM positions WHERE asset_id = $1")
+        .bind(fixture.fund_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query(
+        "DELETE FROM fact_decimal_values WHERE fact_id IN (
+             SELECT id FROM temporal_facts WHERE asset_id = $1)",
+    )
+    .bind(fixture.fund_asset)
+    .execute(pool)
+    .await
+    .ok();
+    sqlx::query("DELETE FROM temporal_facts WHERE asset_id = $1")
+        .bind(fixture.fund_asset)
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM assets WHERE id = $1")
+        .bind(fixture.fund_asset)
         .execute(pool)
         .await
         .ok();

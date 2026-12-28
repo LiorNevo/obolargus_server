@@ -1,13 +1,15 @@
 //! Market-data MCP tools.
 
+use chrono::NaiveDate;
 use obolargus_core::market_data::history::{HistoryFilter, list_history};
 use obolargus_core::market_data::provider::SourceConnectionState;
 use obolargus_core::market_data::types::TickerLookupRequest;
 use serde_json::{Value, json};
 
+use crate::market_data_provider::schwab_accounts;
 use crate::market_data_provider::schwab_oauth::{PROVIDER_TYPE, SchwabConnectionService};
 use crate::mcp::error::{self, ToolError};
-use crate::mcp::tools::{Pagination, ToolContext, require_str};
+use crate::mcp::tools::{Pagination, ToolContext, optional_str, require_str};
 
 pub async fn market_data_sources_list(ctx: &ToolContext<'_>) -> Result<Value, ToolError> {
     let sources = ctx.state.market_data.enumerate_sources();
@@ -169,4 +171,46 @@ pub async fn market_data_source_disconnect(ctx: &ToolContext<'_>) -> Result<Valu
     let service = service(ctx)?;
     let status = service.disconnect().map_err(map_connection_error)?;
     error::to_json("connection status", &status)
+}
+
+/// List linked Charles Schwab brokerage accounts with balances and positions.
+pub async fn charles_schwab_accounts_list(ctx: &ToolContext<'_>) -> Result<Value, ToolError> {
+    ctx.require_primary()?;
+    let service = service(ctx)?;
+    let accounts = schwab_accounts::list_accounts(service)
+        .await
+        .map_err(map_connection_error)?;
+    Ok(json!({ "items": accounts }))
+}
+
+/// List Charles Schwab transactions for all linked accounts or one account.
+pub async fn charles_schwab_transactions_list(ctx: &ToolContext<'_>) -> Result<Value, ToolError> {
+    ctx.require_primary()?;
+    let account_number = optional_str(ctx.args, "account_number")?;
+    if account_number.is_some_and(|value| {
+        value.is_empty() || value.len() > 32 || !value.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err(ToolError::invalid(
+            "account_number must contain only digits (max 32)",
+        ));
+    }
+    let start = NaiveDate::parse_from_str(require_str(ctx.args, "start_date")?, "%Y-%m-%d")
+        .map_err(|_| ToolError::invalid("start_date must be YYYY-MM-DD"))?;
+    let end = NaiveDate::parse_from_str(require_str(ctx.args, "end_date")?, "%Y-%m-%d")
+        .map_err(|_| ToolError::invalid("end_date must be YYYY-MM-DD"))?;
+    if end < start {
+        return Err(ToolError::invalid(
+            "end_date must be on or after start_date",
+        ));
+    }
+    if (end - start).num_days() > 366 {
+        return Err(ToolError::invalid(
+            "date range must be 366 days or less for Charles Schwab",
+        ));
+    }
+    let service = service(ctx)?;
+    let transactions = schwab_accounts::list_transactions(service, account_number, start, end)
+        .await
+        .map_err(map_connection_error)?;
+    Ok(json!({ "items": transactions }))
 }

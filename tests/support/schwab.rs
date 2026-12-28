@@ -77,6 +77,7 @@ pub fn oauth_config(base_url: &str, token_path: PathBuf) -> SchwabOAuthConfig {
         authorize_url: format!("{base_url}/oauth/authorize"),
         token_url: format!("{base_url}/oauth/token"),
         market_data_base_url: format!("{base_url}/marketdata/v1"),
+        trader_base_url: format!("{base_url}/trader/v1"),
     })
 }
 
