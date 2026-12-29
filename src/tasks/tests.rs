@@ -167,3 +167,27 @@ fn disabled_scheduler_warning_is_safe_to_call_repeatedly() {
     tasks::warn_when_scheduled_tasks_disabled(&config);
     tasks::warn_when_scheduled_tasks_disabled(&config);
 }
+
+#[tokio::test]
+async fn maintenance_prunes_expired_document_query_logs() {
+    let Some((pool, _guard)) = tx_pool().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO document_index_query_logs (id, owner_id, query_hash, created_at) VALUES ($1,'owner','hash',NOW() - INTERVAL '90 days')",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .execute(&pool)
+    .await
+    .expect("insert old log");
+    let state = crate::AppState::new(AppConfig::default(), Some(pool.clone())).expect("app state");
+    let summary = tasks::run_maintenance_once(&state).await;
+    assert!(summary.document_query_logs_pruned >= 1, "{summary:?}");
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::int8 FROM document_index_query_logs WHERE owner_id='owner'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("remaining");
+    assert_eq!(remaining, 0);
+}

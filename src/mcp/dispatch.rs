@@ -12,8 +12,8 @@ use crate::mcp::catalog::{self, Scope, ToolSpec};
 use crate::mcp::error::{self, ToolError};
 use crate::mcp::state::McpState;
 use crate::mcp::tools::{
-    ToolContext, automation, bx_wealth, domain, imports, market_data, portfolio_allocations,
-    temporal,
+    ToolContext, automation, bx_wealth, documents, domain, imports, market_data,
+    portfolio_allocations, temporal,
 };
 
 /// Validates arguments against a tool's closed JSON schema.
@@ -82,6 +82,7 @@ async fn execute_handler(spec: &ToolSpec, ctx: &ToolContext<'_>) -> Result<Value
         }
         "temporal_fact_get" => temporal::temporal_fact_get(ctx).await,
         "temporal_fact_history" => temporal::temporal_fact_history(ctx).await,
+        "documents_search" => documents::documents_search(ctx).await,
         "imports_session_list" => imports::imports_session_list(ctx).await,
         "imports_session_preview" => imports::imports_session_preview(ctx).await,
         "bx_wealth_portfolio_hierarchy" => bx_wealth::bx_wealth_portfolio_hierarchy(ctx).await,

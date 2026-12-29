@@ -38,6 +38,16 @@ pub fn valid_mcp_page_limit(limit: u64) -> (valid: bool)
     1 <= limit && limit <= 200
 }
 
+/// Whether a document search page limit is within the documented 1..=20
+/// bounds used by the MCP `documents_search` tool.
+#[allow(clippy::manual_range_contains)]
+pub fn valid_document_search_limit(limit: u64) -> (valid: bool)
+    ensures
+        valid == (1 <= limit && limit <= 20),
+{
+    1 <= limit && limit <= 20
+}
+
 /// Whether a unified portfolio tree response has its three fixed roots.
 pub fn valid_portfolio_tree_root_count(count: u64) -> (valid: bool)
     ensures

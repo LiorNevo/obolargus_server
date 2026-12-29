@@ -46,7 +46,12 @@ pub struct AuthFixture {
 
 /// Builds an auth-enabled fixture; pass `None` for no-database tests.
 pub fn auth_fixture(pool: Option<PgPool>) -> AuthFixture {
-    let harness = auth::auth_harness_with_pool(pool);
+    auth_fixture_with_config(pool, AppConfig::default())
+}
+
+/// Builds an auth-enabled fixture with custom configuration.
+pub fn auth_fixture_with_config(pool: Option<PgPool>, config: AppConfig) -> AuthFixture {
+    let harness = auth::auth_harness_with_pool_and_config(pool, config);
     let alice = auth::seed_actor(&harness.auth, auth::ALICE, Some("alice-sub"));
     let bob = auth::seed_actor(&harness.auth, auth::BOB, Some("bob-sub"));
     let alice_token = auth::access_token(&harness.auth, &alice);

@@ -6,6 +6,7 @@ pub mod automation;
 pub mod bx_wealth;
 pub mod calendar;
 pub mod data_load;
+pub mod documents;
 pub mod domain;
 pub mod health;
 pub mod imports;

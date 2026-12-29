@@ -99,19 +99,24 @@ pub struct AuthHarness {
 
 /// Builds an auth-enabled state with an in-memory actor registry.
 pub fn auth_harness() -> AuthHarness {
-    build_harness(None)
+    build_harness(None, AppConfig::default())
 }
 
 /// Builds an auth-enabled state wired to an optional database pool.
 pub fn auth_harness_with_pool(pool: Option<PgPool>) -> AuthHarness {
-    build_harness(pool)
+    build_harness(pool, AppConfig::default())
 }
 
-fn build_harness(pool: Option<PgPool>) -> AuthHarness {
+/// Builds an auth-enabled state with custom configuration.
+pub fn auth_harness_with_pool_and_config(pool: Option<PgPool>, config: AppConfig) -> AuthHarness {
+    build_harness(pool, config)
+}
+
+fn build_harness(pool: Option<PgPool>, config: AppConfig) -> AuthHarness {
     let verifier = Arc::new(MockGoogleVerifier::default());
     let dyn_verifier: Arc<dyn GoogleVerifier> = verifier.clone();
     let auth = Arc::new(AuthState::new_in_memory(settings(), dyn_verifier));
-    let state = McpState::for_tests(AppConfig::default(), mcp_config(), pool, auth.clone());
+    let state = McpState::for_tests(config, mcp_config(), pool, auth.clone());
     AuthHarness {
         state,
         auth,

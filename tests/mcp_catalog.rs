@@ -25,6 +25,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "portfolio_events_list",
     "temporal_fact_get",
     "temporal_fact_history",
+    "documents_search",
     "imports_session_list",
     "imports_session_preview",
     "bx_wealth_portfolio_hierarchy",
@@ -108,6 +109,11 @@ const TOOL_TEST_COVERAGE: &[(&str, &str, &str)] = &[
         "temporal_fact_history",
         "read_data_tools_succeed",
         "read_data_failures",
+    ),
+    (
+        "documents_search",
+        "documents_search_succeeds",
+        "documents_search_fails",
     ),
     (
         "imports_session_list",
@@ -240,6 +246,7 @@ fn catalog_has_exact_unique_names_and_domains() {
         "rule_",
         "market_data_",
         "temporal_",
+        "documents_",
         "imports_",
         "bx_wealth_",
         "portfolio_allocation_",
@@ -340,6 +347,7 @@ fn every_tool_has_success_and_failure_test_coverage() {
         include_str!("mcp_read_reference.rs"),
         include_str!("mcp_read_data.rs"),
         include_str!("mcp_read_owned.rs"),
+        include_str!("mcp_documents_search.rs"),
         include_str!("mcp_write_tools.rs"),
         include_str!("mcp_market_data_connection.rs"),
     ]

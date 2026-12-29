@@ -232,6 +232,27 @@ pub fn to_json<T: serde::Serialize>(context: &str, value: &T) -> Result<Value, T
     })
 }
 
+/// Maps a document-index domain error to a safe MCP tool error.
+pub fn documents(error: obolargus_core::documents::error::DocumentIndexError) -> ToolError {
+    use obolargus_core::documents::error::DocumentIndexError;
+    match error {
+        DocumentIndexError::Validation(message) => ToolError::validation(message),
+        DocumentIndexError::NotFound(message) => ToolError::not_found(message),
+        DocumentIndexError::Conflict(message) => ToolError::conflict(message),
+        DocumentIndexError::NotConfigured(_) => {
+            ToolError::service_unavailable("document indexing is not configured")
+        }
+        DocumentIndexError::ProviderUnavailable(_) | DocumentIndexError::ProviderBadResponse(_) => {
+            tracing::warn!(error = %error, "mcp document provider unavailable");
+            ToolError::service_unavailable("document search is temporarily unavailable")
+        }
+        other => {
+            tracing::error!(error = %other, "mcp document search failure");
+            ToolError::service_unavailable("the request could not be completed")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

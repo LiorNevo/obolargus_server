@@ -1,6 +1,6 @@
 //! obolargus-server: Axum REST API backend.
 //!
-//! Hosts the 137-operation REST surface, default-deny Google/JWT auth, the
+//! Hosts the 141-operation REST surface, default-deny Google/JWT auth, the
 //! market-data providers and load scheduler, the automation engine host, the
 //! Morpheus agent runtime, document imports, and the BX Wealth workspace.
 //! Design notes live in `specs/architecture/architecture.md`.
@@ -16,6 +16,7 @@ pub mod automation;
 pub mod bx_wealth;
 pub mod config;
 pub mod docs;
+pub mod document_providers;
 pub mod imports_state;
 pub mod market_data_provider;
 pub mod mcp;
@@ -244,6 +245,10 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::imports::delete_file))
         .routes(routes!(routes::imports::update_source_location))
         .routes(routes!(routes::imports::scan))
+        .routes(routes!(routes::documents::search))
+        .routes(routes!(routes::documents::index_status))
+        .routes(routes!(routes::documents::reindex_handler))
+        .routes(routes!(routes::documents::retry_handler))
         .routes(routes!(routes::bx_wealth::status::status))
         .routes(routes!(routes::bx_wealth::status::update_corpus_location))
         .routes(routes!(routes::bx_wealth::datasets::list_datasets))
@@ -390,6 +395,10 @@ fn with_document_metadata(mut document: utoipa::openapi::OpenApi) -> utoipa::ope
         tag("data-load", "Market-data load history and controls"),
         tag("domain", "Domain schema and bitemporal facts"),
         tag("imports", "Generic document imports"),
+        tag(
+            "documents",
+            "Document index, hybrid search, and indexing status",
+        ),
         tag("market-data", "Market-data refresh, lookup, and calendar"),
         tag("morpheus", "Morpheus agent chat"),
         tag("temporal", "Bitemporal fact reads and writes"),
@@ -548,6 +557,13 @@ pub async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error + 
         let morpheus_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
             morpheus::scheduler::expiry_loop(morpheus_state, morpheus_shutdown).await;
+        });
+    }
+    {
+        let document_state = state.clone();
+        let document_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            tasks::documents::run(document_state, document_shutdown).await;
         });
     }
 

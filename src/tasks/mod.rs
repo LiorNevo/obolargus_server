@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod documents;
 pub mod market_close;
 
 #[cfg(test)]
@@ -37,6 +38,8 @@ use crate::market_data_provider::build_provider_from_config;
 /// Counts from one maintenance pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaintenanceSummary {
+    /// Number of expired document query-log rows pruned.
+    pub document_query_logs_pruned: u64,
     /// Whether the current-plus-ahead partition window was ensured.
     pub partitions_ok: bool,
     /// Automation retention counts when that sub-job succeeded.
@@ -287,6 +290,33 @@ pub async fn run_maintenance_once(state: &AppState) -> MaintenanceSummary {
                 job = "morpheus_retention",
                 %error,
                 duration_ms = morpheus_started.elapsed().as_millis() as u64,
+                "maintenance job failed"
+            );
+        }
+    }
+
+    let document_logs_started = Instant::now();
+    match obolargus_core::documents::index::prune_query_logs(
+        pool,
+        state.config.document_query_log_retention_days,
+    )
+    .await
+    {
+        Ok(deleted) => {
+            summary.document_query_logs_pruned = deleted;
+            tracing::info!(
+                job = "document_query_log_retention",
+                deleted,
+                duration_ms = document_logs_started.elapsed().as_millis() as u64,
+                "maintenance job completed"
+            );
+        }
+        Err(error) => {
+            summary.failures += 1;
+            tracing::error!(
+                job = "document_query_log_retention",
+                %error,
+                duration_ms = document_logs_started.elapsed().as_millis() as u64,
                 "maintenance job failed"
             );
         }

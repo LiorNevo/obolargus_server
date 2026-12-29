@@ -6,6 +6,9 @@
 
 use serde_json::{Value, json};
 
+use obolargus_core::bx_wealth::BX_WEALTH_OWNER_SENTINEL;
+use obolargus_core::documents::model::{SearchFilters, SearchRequest};
+use obolargus_core::documents::search::search_documents_for_owners;
 use obolargus_core::domain::asset::entity::AssetSearchQuery;
 use obolargus_core::domain::asset::search_asset_options;
 use obolargus_core::market_data::audit::LoadRunContext;
@@ -226,6 +229,7 @@ pub async fn execute(
         "market_data.lookup" => market_lookup(state, arguments).await?,
         "market_data.load" => market_load(state, pool, owner_id, arguments).await?,
         "data_load.history" => data_load_history(state, pool, owner_id, arguments).await?,
+        "documents.search" => documents_search(state, pool, owner_id, arguments).await?,
         "mcp.call" => mcp_call(state, owner_id, arguments).await?,
         other => {
             return Err(MorpheusError::tool(
@@ -271,6 +275,161 @@ async fn mcp_call(
         summary: format!("MCP tool {tool} completed"),
         data,
         truncated: false,
+    })
+}
+
+async fn documents_search(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    owner_id: &str,
+    arguments: &Value,
+) -> Result<ToolOutcome, MorpheusError> {
+    let query = arguments
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| MorpheusError::tool(ErrorCode::ToolInvalidArguments, "query is required"))?
+        .to_string();
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .clamp(1, 12) as usize;
+    let filters_value = arguments
+        .get("filters")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let filters = parse_document_filters(&filters_value)?;
+    let runtime = crate::document_providers::document_runtime(&state.config);
+    let mut owners = vec![owner_id.to_string()];
+    let primary_owner = !state.auth.settings.enabled
+        || state
+            .auth
+            .primary_actor()
+            .is_some_and(|actor| actor.id.to_string() == owner_id);
+    if primary_owner {
+        let sentinel = BX_WEALTH_OWNER_SENTINEL.to_string();
+        if !owners.contains(&sentinel) {
+            owners.push(sentinel);
+        }
+    }
+    let response = search_documents_for_owners(
+        pool,
+        &runtime,
+        &owners,
+        owner_id,
+        SearchRequest {
+            query: query.clone(),
+            limit,
+            rerank: true,
+            filters,
+        },
+    )
+    .await
+    .map_err(|error| MorpheusError::tool(ErrorCode::ToolFailed, error.user_message()))?;
+    let diagnostics = serde_json::to_value(&response.diagnostics).unwrap_or(Value::Null);
+    let mut items: Vec<Value> = response
+        .results
+        .into_iter()
+        .filter_map(|item| serde_json::to_value(item).ok())
+        .collect();
+    let max = state.config.morpheus_tool_max_result_bytes;
+    let render = |items: &[Value], truncated: bool| {
+        json!({
+            "results": items,
+            "diagnostics": diagnostics,
+            "truncated": truncated,
+        })
+    };
+    let mut truncated = false;
+    let mut payload = render(&items, false);
+    let mut serialized_len = serde_json::to_string(&payload)
+        .map(|text| text.len())
+        .unwrap_or(0);
+    if max > 0 && serialized_len > max {
+        truncated = true;
+        for item in &mut items {
+            if let Some(object) = item.as_object_mut()
+                && let Some(snippet) = object.get("snippet").and_then(Value::as_str)
+            {
+                let short: String = snippet.chars().take(160).collect();
+                object.insert("snippet".to_string(), Value::String(short));
+            }
+        }
+        payload = render(&items, true);
+        serialized_len = serde_json::to_string(&payload)
+            .map(|text| text.len())
+            .unwrap_or(0);
+        while serialized_len > max && !items.is_empty() {
+            items.pop();
+            payload = render(&items, true);
+            serialized_len = serde_json::to_string(&payload)
+                .map(|text| text.len())
+                .unwrap_or(0);
+        }
+        if serialized_len > max {
+            payload = json!({ "results": [], "truncated": true });
+        }
+    }
+    let filter_keys = arguments
+        .get("filters")
+        .and_then(Value::as_object)
+        .map(|map| {
+            let mut keys: Vec<String> = map.keys().cloned().collect();
+            keys.sort();
+            keys.join(",")
+        })
+        .unwrap_or_default();
+    let summary = format!(
+        "query: {}, filters: {}",
+        query.chars().take(160).collect::<String>(),
+        filter_keys
+    );
+    Ok(ToolOutcome {
+        summary: format!("Searched documents ({summary})."),
+        data: payload,
+        truncated,
+    })
+}
+
+fn parse_document_filters(value: &Value) -> Result<SearchFilters, MorpheusError> {
+    let parse_date = |key: &str| -> Result<Option<chrono::NaiveDate>, MorpheusError> {
+        match value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            None => Ok(None),
+            Some(text) => chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map(Some)
+                .map_err(|_| {
+                    MorpheusError::tool(
+                        ErrorCode::ToolInvalidArguments,
+                        format!("filters.{key} must be YYYY-MM-DD"),
+                    )
+                }),
+        }
+    };
+    Ok(SearchFilters {
+        document_family: value
+            .get("document_family")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        fund_code: value
+            .get("fund_code")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        date_from: parse_date("date_from")?,
+        date_to: parse_date("date_to")?,
+        tax_year: value
+            .get("tax_year")
+            .and_then(Value::as_i64)
+            .map(|year| year as i32),
+        source_kind: value
+            .get("source_kind")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 

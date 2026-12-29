@@ -20,7 +20,7 @@ async fn initialize_and_list_tools_succeeds() {
     assert_eq!(init["result"]["serverInfo"]["name"], "obolargus");
 
     let tools = session.list_tools().await;
-    assert_eq!(tools.len(), 30);
+    assert_eq!(tools.len(), 34);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -157,6 +157,6 @@ async fn client_session_can_reconnect_after_service_restart() {
         .filter_map(|tool| tool["name"].as_str().map(str::to_string))
         .collect();
 
-    assert_eq!(before.len(), 30, "catalog must survive a restart");
+    assert_eq!(before.len(), 34, "catalog must survive a restart");
     assert_eq!(before, after, "reconnected client sees the same tools");
 }

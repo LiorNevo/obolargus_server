@@ -2,6 +2,7 @@
 
 pub mod automation;
 pub mod bx_wealth;
+pub mod documents;
 pub mod domain;
 pub mod imports;
 pub mod market_data;

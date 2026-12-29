@@ -324,5 +324,8 @@ pub async fn exclude(
         .await
         .map_err(|error| map_bx_error(error.into()))?;
     }
+    if let Err(error) = obolargus_core::documents::index::reconcile_sources(pool).await {
+        tracing::warn!(%error, "could not reconcile document index after exclusion");
+    }
     Ok(Json(json!({ "status": "excluded" })))
 }

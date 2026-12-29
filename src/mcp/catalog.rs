@@ -345,6 +345,33 @@ fn build_catalog() -> Vec<ToolSpec> {
             read_annotations(),
             Scope::Authenticated,
         ),
+        // Documents (hybrid RAG search).
+        spec(
+            "documents_search",
+            "Search the caller's indexed documents with hybrid BM25 keyword and semantic retrieval. Returns cited passages and retrieval diagnostics; answer document questions only from returned evidence and abstain when insufficient.",
+            schema(
+                json!({
+                    "query": string_prop(2000),
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20 },
+                    "rerank": { "type": "boolean" },
+                    "filters": {
+                        "type": "object",
+                        "properties": {
+                            "document_family": { "type": "string", "maxLength": 100 },
+                            "fund_code": { "type": "string", "maxLength": 100 },
+                            "date_from": date_prop(),
+                            "date_to": date_prop(),
+                            "tax_year": { "type": "integer", "minimum": 1900, "maximum": 2100 },
+                            "source_kind": { "type": "string", "enum": ["import_file", "bx_document"] }
+                        },
+                        "additionalProperties": false
+                    }
+                }),
+                &["query"],
+            ),
+            read_annotations(),
+            Scope::Owner,
+        ),
         // Imports.
         spec(
             "imports_session_list",

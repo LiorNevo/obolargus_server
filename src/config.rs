@@ -493,6 +493,41 @@ pub struct AppConfig {
     /// Revisions kept per surface.
     #[envconfig(from = "MORPHEUS_SURFACE_REVISION_RETENTION", default = "20")]
     pub morpheus_surface_revision_retention: u32,
+
+    // ---- Document RAG index (spec 050) ----
+    /// Embedding model used for passage and query vectors.
+    #[envconfig(from = "DOCUMENT_EMBEDDING_MODEL", default = "text-embedding-3-small")]
+    pub document_embedding_model: String,
+    /// Embedding vector dimension; must match the pgvector column.
+    #[envconfig(from = "DOCUMENT_EMBEDDING_DIMENSIONS", default = "1536")]
+    pub document_embedding_dimensions: usize,
+    /// Inputs per embedding provider request.
+    #[envconfig(from = "DOCUMENT_EMBEDDING_BATCH_SIZE", default = "64")]
+    pub document_embedding_batch_size: usize,
+    /// Embedding/rerank HTTP timeout in seconds.
+    #[envconfig(from = "DOCUMENT_EMBEDDING_TIMEOUT_SECONDS", default = "30")]
+    pub document_embedding_timeout_seconds: u64,
+    /// Optional reranker model; empty disables reranking.
+    #[envconfig(from = "DOCUMENT_RERANK_MODEL", default = "")]
+    pub document_rerank_model: String,
+    /// Background indexing workers.
+    #[envconfig(from = "DOCUMENT_INDEX_WORKERS", default = "2")]
+    pub document_index_workers: usize,
+    /// Optional explicit key for keyed BM25 term hashing.
+    #[envconfig(from = "DOCUMENT_INDEX_SEARCH_KEY", default = "")]
+    pub document_index_search_key: String,
+    /// Candidate count retrieved from each branch before fusion.
+    #[envconfig(from = "DOCUMENT_SEARCH_CANDIDATES", default = "50")]
+    pub document_search_candidates: usize,
+    /// Reciprocal Rank Fusion constant.
+    #[envconfig(from = "DOCUMENT_SEARCH_RRF_K", default = "60")]
+    pub document_search_rrf_k: u32,
+    /// Fused candidates sent to the optional reranker.
+    #[envconfig(from = "DOCUMENT_SEARCH_RERANK_TOP", default = "20")]
+    pub document_search_rerank_top: usize,
+    /// Days to retain retrieval query diagnostics.
+    #[envconfig(from = "DOCUMENT_QUERY_LOG_RETENTION_DAYS", default = "30")]
+    pub document_query_log_retention_days: u64,
 }
 
 impl Default for AppConfig {
@@ -650,6 +685,17 @@ impl Default for AppConfig {
             morpheus_surface_max_heavy: 3,
             morpheus_surface_prompt_mode: "index".to_string(),
             morpheus_surface_revision_retention: 20,
+            document_embedding_model: "text-embedding-3-small".to_string(),
+            document_embedding_dimensions: 1536,
+            document_embedding_batch_size: 64,
+            document_embedding_timeout_seconds: 30,
+            document_rerank_model: String::new(),
+            document_index_workers: 2,
+            document_index_search_key: String::new(),
+            document_search_candidates: 50,
+            document_search_rrf_k: 60,
+            document_search_rerank_top: 20,
+            document_query_log_retention_days: 30,
         }
     }
 }
@@ -911,6 +957,46 @@ impl AppConfig {
         }
         self.validate_automation()?;
         self.validate_morpheus()?;
+        if self.document_embedding_dimensions == 0 {
+            return Err(ConfigError::Load(
+                "DOCUMENT_EMBEDDING_DIMENSIONS must be > 0".to_string(),
+            ));
+        }
+        if self.document_embedding_batch_size == 0 {
+            return Err(ConfigError::Load(
+                "DOCUMENT_EMBEDDING_BATCH_SIZE must be > 0".to_string(),
+            ));
+        }
+        if !(1..=600).contains(&self.document_embedding_timeout_seconds) {
+            return Err(ConfigError::Load(
+                "DOCUMENT_EMBEDDING_TIMEOUT_SECONDS must be in 1..=600".to_string(),
+            ));
+        }
+        if !(1..=32).contains(&self.document_index_workers) {
+            return Err(ConfigError::Load(
+                "DOCUMENT_INDEX_WORKERS must be in 1..=32".to_string(),
+            ));
+        }
+        if !(1..=500).contains(&self.document_search_candidates) {
+            return Err(ConfigError::Load(
+                "DOCUMENT_SEARCH_CANDIDATES must be in 1..=500".to_string(),
+            ));
+        }
+        if self.document_search_rrf_k == 0 {
+            return Err(ConfigError::Load(
+                "DOCUMENT_SEARCH_RRF_K must be > 0".to_string(),
+            ));
+        }
+        if self.document_search_rerank_top == 0 {
+            return Err(ConfigError::Load(
+                "DOCUMENT_SEARCH_RERANK_TOP must be > 0".to_string(),
+            ));
+        }
+        if self.document_query_log_retention_days == 0 {
+            return Err(ConfigError::Load(
+                "DOCUMENT_QUERY_LOG_RETENTION_DAYS must be > 0".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -1794,5 +1880,27 @@ mod tests {
         assert!(config.validate().is_err());
         config.morpheus_skill_max_body_chars = 16_000;
         assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn document_index_settings_have_defaults_and_bounds() {
+        let base = AppConfig::default();
+        assert_eq!(base.document_embedding_model, "text-embedding-3-small");
+        assert_eq!(base.document_embedding_dimensions, 1536);
+        assert_eq!(base.document_search_rrf_k, 60);
+        assert_eq!(base.document_embedding_batch_size, 64);
+        base.validate().expect("defaults valid in test mode");
+        let mut bad = base.clone();
+        bad.document_embedding_dimensions = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = base.clone();
+        bad.document_index_workers = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = base.clone();
+        bad.document_search_rrf_k = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = base;
+        bad.document_query_log_retention_days = 0;
+        assert!(bad.validate().is_err());
     }
 }

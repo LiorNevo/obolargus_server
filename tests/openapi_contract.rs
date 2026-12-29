@@ -203,6 +203,10 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("get", "/api/bx-wealth/migrations/{migration_set_id}"),
     ("get", "/api/bx-wealth/tax"),
     ("get", "/api/bx-wealth/tax/{tax_record_id}"),
+    ("post", "/api/documents/search"),
+    ("get", "/api/documents/index/status"),
+    ("post", "/api/documents/index/reindex"),
+    ("post", "/api/documents/index/retry"),
 ];
 
 fn document() -> Value {
@@ -301,7 +305,8 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 || tag == "morpheus"
                 || tag == "bx-wealth"
                 || tag == "portfolios"
-                || tag == "imports"),
+                || tag == "imports"
+                || tag == "documents"),
             "{method} {path} must carry a known tag"
         );
         assert!(
@@ -763,6 +768,26 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                     .collect(),
                 "200",
             ),
+            ("post", "/api/documents/search") => (
+                ["200", "400", "401", "500", "502", "503"]
+                    .into_iter()
+                    .collect(),
+                "200",
+            ),
+            ("get", "/api/documents/index/status") => (
+                ["200", "400", "401", "500", "503"].into_iter().collect(),
+                "200",
+            ),
+            ("post", "/api/documents/index/reindex") => (
+                ["202", "400", "401", "403", "404", "500", "503"]
+                    .into_iter()
+                    .collect(),
+                "202",
+            ),
+            ("post", "/api/documents/index/retry") => (
+                ["200", "400", "401", "500", "503"].into_iter().collect(),
+                "200",
+            ),
             _ => (
                 ["200", "400", "401", "415", "422", "500", "502", "503"]
                     .into_iter()
@@ -794,6 +819,13 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                     "get",
                     "/api/market-data/assets/{asset_id}/coverage",
                     "400" | "401" | "404" | "500" | "503"
+                ) | (
+                    "get" | "post",
+                    "/api/documents/search"
+                        | "/api/documents/index/status"
+                        | "/api/documents/index/reindex"
+                        | "/api/documents/index/retry",
+                    "400" | "401" | "403" | "404" | "500" | "502" | "503",
                 ) | (
                     "get" | "put" | "post" | "delete",
                     "/api/market-data/calendars"
