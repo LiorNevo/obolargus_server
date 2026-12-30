@@ -348,7 +348,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         // Documents (hybrid RAG search).
         spec(
             "documents_search",
-            "Search the caller's indexed documents with hybrid BM25 keyword and semantic retrieval. Returns cited passages and retrieval diagnostics; answer document questions only from returned evidence and abstain when insufficient.",
+            "Search the caller's indexed documents with hybrid BM25 keyword and semantic vector retrieval. Returns cited passages and retrieval diagnostics.",
             schema(
                 json!({
                     "query": string_prop(2000),

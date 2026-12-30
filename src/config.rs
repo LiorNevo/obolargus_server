@@ -495,6 +495,14 @@ pub struct AppConfig {
     pub morpheus_surface_revision_retention: u32,
 
     // ---- Document RAG index (spec 050) ----
+    /// Optional dedicated OpenAI-compatible embeddings base URL. Empty falls
+    /// back to `OMNIROUTE_BASE_URL` (for example OpenCode Go's embeddings API:
+    /// `https://opencode.ai/inference/go/openai/v1`).
+    #[envconfig(from = "DOCUMENT_EMBEDDING_BASE_URL", default = "")]
+    pub document_embedding_base_url: String,
+    /// Optional dedicated embeddings API key used with `DOCUMENT_EMBEDDING_BASE_URL`.
+    #[envconfig(from = "DOCUMENT_EMBEDDING_API_KEY", default = "")]
+    pub document_embedding_api_key: String,
     /// Embedding model used for passage and query vectors.
     #[envconfig(from = "DOCUMENT_EMBEDDING_MODEL", default = "text-embedding-3-small")]
     pub document_embedding_model: String,
@@ -685,6 +693,8 @@ impl Default for AppConfig {
             morpheus_surface_max_heavy: 3,
             morpheus_surface_prompt_mode: "index".to_string(),
             morpheus_surface_revision_retention: 20,
+            document_embedding_base_url: String::new(),
+            document_embedding_api_key: String::new(),
             document_embedding_model: "text-embedding-3-small".to_string(),
             document_embedding_dimensions: 1536,
             document_embedding_batch_size: 64,
@@ -957,7 +967,22 @@ impl AppConfig {
         }
         self.validate_automation()?;
         self.validate_morpheus()?;
-        if self.document_embedding_dimensions == 0 {
+        let embedding_base = self.document_embedding_base_url.trim();
+        if !embedding_base.is_empty() {
+            let url = reqwest::Url::parse(embedding_base).map_err(|error| {
+                ConfigError::Load(format!(
+                    "DOCUMENT_EMBEDDING_BASE_URL is not a valid URL: {error}"
+                ))
+            })?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(ConfigError::Load(
+                    "DOCUMENT_EMBEDDING_BASE_URL must use http or https".to_string(),
+                ));
+            }
+        }
+        if !obolargus_core::verified::valid_embedding_dimensions(
+            self.document_embedding_dimensions as u64,
+        ) {
             return Err(ConfigError::Load(
                 "DOCUMENT_EMBEDDING_DIMENSIONS must be > 0".to_string(),
             ));
@@ -967,7 +992,9 @@ impl AppConfig {
                 "DOCUMENT_EMBEDDING_BATCH_SIZE must be > 0".to_string(),
             ));
         }
-        if !(1..=600).contains(&self.document_embedding_timeout_seconds) {
+        if !crate::verified::valid_document_embedding_timeout(
+            self.document_embedding_timeout_seconds,
+        ) {
             return Err(ConfigError::Load(
                 "DOCUMENT_EMBEDDING_TIMEOUT_SECONDS must be in 1..=600".to_string(),
             ));
@@ -1887,6 +1914,23 @@ mod tests {
         let base = AppConfig::default();
         assert_eq!(base.document_embedding_model, "text-embedding-3-small");
         assert_eq!(base.document_embedding_dimensions, 1536);
+        assert!(base.document_embedding_base_url.is_empty());
+        assert!(base.document_embedding_api_key.is_empty());
+        let mut bad_base = base.clone();
+        bad_base.document_embedding_base_url = "not-a-url".to_string();
+        assert!(bad_base.validate().is_err());
+        let mut malformed_url = base.clone();
+        malformed_url.document_embedding_base_url = "http://".to_string();
+        assert!(malformed_url.validate().is_err());
+        let mut bad_scheme = base.clone();
+        bad_scheme.document_embedding_base_url = "ftp://embeddings.example/v1".to_string();
+        assert!(bad_scheme.validate().is_err());
+        let mut dedicated_base = base.clone();
+        dedicated_base.document_embedding_base_url =
+            "https://opencode.ai/inference/go/openai/v1".to_string();
+        dedicated_base
+            .validate()
+            .expect("valid dedicated embedding base");
         assert_eq!(base.document_search_rrf_k, 60);
         assert_eq!(base.document_embedding_batch_size, 64);
         base.validate().expect("defaults valid in test mode");
@@ -1902,5 +1946,84 @@ mod tests {
         let mut bad = base;
         bad.document_query_log_retention_days = 0;
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn optional_integrations_and_validation_bounds_cover_all_errors() {
+        let base = AppConfig::default();
+        assert!(!base.schwab_credentials_present());
+        let mut paired = base.clone();
+        paired.charles_schwab_client_id = "id".to_string();
+        paired.charles_schwab_client_secret = "secret".to_string();
+        assert!(paired.schwab_credentials_present());
+        paired.market_data_config().expect("paired schwab config");
+
+        let mut id_only = base.clone();
+        id_only.charles_schwab_client_id = "id".to_string();
+        assert!(id_only.validate().is_err());
+        assert!(id_only.market_data_config().is_err());
+        let mut secret_only = base.clone();
+        secret_only.charles_schwab_client_secret = "secret".to_string();
+        assert!(secret_only.validate().is_err());
+        assert!(secret_only.market_data_config().is_err());
+        let mut bad_redirect = paired;
+        bad_redirect.charles_schwab_redirect_uri = "http://example.com/cb".to_string();
+        assert!(bad_redirect.validate().is_err());
+
+        let mut auth = base.clone();
+        auth.auth_enabled = true;
+        auth.jwt_secret = "x".repeat(32);
+        auth.primary_owner_email = "primary@example.com".to_string();
+        assert!(auth.validate().is_err());
+        auth.google_client_id = "client".to_string();
+        auth.validate().expect("valid auth configuration");
+        let mut bad_allowlist = auth.clone();
+        bad_allowlist.google_allowed_emails = "bad-email".to_string();
+        assert!(bad_allowlist.validate().is_err());
+        let mut bad_primary = auth.clone();
+        bad_primary.primary_owner_email = "bad-email".to_string();
+        assert!(bad_primary.validate().is_err());
+        let mut no_owner = auth.clone();
+        no_owner.primary_owner_email = String::new();
+        no_owner.google_allowed_emails = String::new();
+        assert!(no_owner.validate().is_err());
+        let mut weak = base.clone();
+        weak.auth_enabled = true;
+        weak.jwt_secret = "short".to_string();
+        assert!(weak.validate().is_err());
+        assert!(
+            super::ConfigError::WeakJwtSecret
+                .to_string()
+                .contains("32 bytes")
+        );
+
+        let check = |mutate: fn(&mut AppConfig)| {
+            let mut config = base.clone();
+            mutate(&mut config);
+            assert!(config.validate().is_err());
+        };
+        check(|c| c.data_load_max_identifiers = 0);
+        check(|c| c.data_load_max_range_days = 0);
+        check(|c| c.data_load_max_identifier_days = 0);
+        check(|c| c.data_load_max_concurrency = 0);
+        check(|c| c.data_load_starts_per_minute = 0);
+        check(|c| c.market_data_provider_max_concurrency = 0);
+        check(|c| c.market_data_provider_max_retries = 0);
+        check(|c| c.market_data_provider_max_backoff_seconds = 0);
+        check(|c| c.automation_run_retention_days = 0);
+        check(|c| c.automation_audit_retention_days = 0);
+        check(|c| c.morpheus_conversation_retention_days = 0);
+        check(|c| c.maintenance_interval_seconds = 0);
+        check(|c| c.data_load_stale_after_seconds = 0);
+        check(|c| c.bx_wealth_max_document_bytes = 0);
+        check(|c| c.bx_wealth_corpus_dir = String::new());
+        check(|c| c.bx_wealth_package_dir = String::new());
+        check(|c| c.document_embedding_batch_size = 0);
+        check(|c| c.document_embedding_timeout_seconds = 0);
+        check(|c| c.document_search_candidates = 0);
+        check(|c| c.document_search_rerank_top = 0);
+        check(|c| c.temporal_partition_ahead_months = 25);
+        check(|c| c.yahoo_finance_api_key = "short".to_string());
+        check(|c| c.yahoo_finance_timeout_seconds = 0);
     }
 }

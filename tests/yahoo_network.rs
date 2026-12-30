@@ -73,6 +73,7 @@ fn provider() -> YahooFinanceProvider {
 /// bad ticker does not hide the rest; the failures are reported together
 /// at the end.
 #[test]
+#[ignore = "live network: calls the real Yahoo Finance API; run explicitly with --ignored"]
 fn yahoo_provider_network_gated_get_latest_bar() {
     let symbols = test_symbols();
     if symbols.is_empty() {
@@ -141,6 +142,7 @@ fn yahoo_provider_network_gated_get_latest_bar() {
 /// Every symbol is exercised even if an earlier one fails; the failures
 /// are reported together at the end.
 #[test]
+#[ignore = "live network: calls the real Yahoo Finance API; run explicitly with --ignored"]
 fn yahoo_provider_network_gated_search_ticker() {
     let symbols = test_symbols();
     if symbols.is_empty() {
@@ -224,6 +226,7 @@ fn the_symbol_override_accepts_a_comma_separated_list() {
 /// source to answer with that session's bar. This is the live proof of
 /// that assumption; it is `#[ignore]`d like the other network-gated cases.
 #[test]
+#[ignore = "live network: calls the real Yahoo Finance API; run explicitly with --ignored"]
 fn yahoo_provider_network_gated_one_day_range_returns_that_session() {
     let symbols = test_symbols();
     if symbols.is_empty() {

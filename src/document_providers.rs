@@ -20,6 +20,7 @@ pub struct OmniRouteEmbeddingProvider {
     base_url: String,
     api_key: String,
     timeout: Duration,
+    dimensions: Option<usize>,
 }
 
 impl OmniRouteEmbeddingProvider {
@@ -35,7 +36,17 @@ impl OmniRouteEmbeddingProvider {
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             api_key: api_key.trim().to_string(),
             timeout,
+            dimensions: None,
         }
+    }
+
+    /// Sends the configured embedding dimensions in each request so providers
+    /// such as Qwen/Gemini return a vector matching the pgvector column.
+    pub fn with_dimensions(mut self, dimensions: usize) -> Self {
+        if dimensions > 0 {
+            self.dimensions = Some(dimensions);
+        }
+        self
     }
 
     fn endpoint(&self) -> String {
@@ -61,11 +72,15 @@ impl EmbeddingProvider for OmniRouteEmbeddingProvider {
         if inputs.is_empty() {
             return Ok(Vec::new());
         }
+        let mut payload = json!({ "model": model, "input": inputs });
+        if let Some(dimensions) = self.dimensions {
+            payload["dimensions"] = json!(dimensions);
+        }
         let mut request = self
             .client
             .post(self.endpoint())
             .timeout(self.timeout)
-            .json(&json!({ "model": model, "input": inputs }));
+            .json(&payload);
         if !self.api_key.is_empty() {
             request = request.bearer_auth(&self.api_key);
         }
@@ -230,11 +245,26 @@ pub fn document_runtime(config: &AppConfig) -> DocumentRuntime {
         storage_identity: identity,
         search_key: config.document_index_search_key.trim().to_string(),
     };
-    let embedder = Arc::new(OmniRouteEmbeddingProvider::new(
-        &config.omniroute_base_url,
-        &config.omniroute_api_key,
-        config.document_embedding_timeout_seconds,
-    ));
+    let (embedding_base_url, embedding_api_key) =
+        if config.document_embedding_base_url.trim().is_empty() {
+            (
+                config.omniroute_base_url.as_str(),
+                config.omniroute_api_key.as_str(),
+            )
+        } else {
+            (
+                config.document_embedding_base_url.as_str(),
+                config.document_embedding_api_key.as_str(),
+            )
+        };
+    let embedder = Arc::new(
+        OmniRouteEmbeddingProvider::new(
+            embedding_base_url,
+            embedding_api_key,
+            config.document_embedding_timeout_seconds,
+        )
+        .with_dimensions(runtime_config.embedding_dimensions),
+    );
     let reranker = if runtime_config.rerank_model.is_empty() {
         None
     } else {
@@ -248,5 +278,130 @@ pub fn document_runtime(config: &AppConfig) -> DocumentRuntime {
         embedder,
         reranker,
         config: runtime_config,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn document_runtime_prefers_dedicated_embedding_endpoint() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/go/embeddings"))
+            .and(header("authorization", "Bearer go-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "index": 0, "embedding": [0.1, 0.2, 0.3] }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = AppConfig {
+            omniroute_base_url: "http://127.0.0.1:1/v1".to_string(),
+            document_embedding_base_url: format!("{}/go", server.uri()),
+            document_embedding_api_key: "go-key".to_string(),
+            document_embedding_dimensions: 3,
+            ..AppConfig::default()
+        };
+        let runtime = document_runtime(&config);
+        let vectors = runtime
+            .embedder
+            .embed("qwen3-embedding-8b", &["hello".to_string()])
+            .await
+            .expect("dedicated embedding request");
+        assert_eq!(vectors, vec![vec![0.1, 0.2, 0.3]]);
+        let requests = server.received_requests().await.expect("requests");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body");
+        assert_eq!(body["dimensions"], 3);
+    }
+
+    #[tokio::test]
+    async fn document_runtime_falls_back_to_omniroute_endpoint() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .and(header("authorization", "Bearer omni-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "index": 0, "embedding": [0.5, 0.6, 0.7] }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = AppConfig {
+            omniroute_base_url: format!("{}/v1", server.uri()),
+            omniroute_api_key: "omni-key".to_string(),
+            document_embedding_api_key: "ignored-dedicated-key".to_string(),
+            ..AppConfig::default()
+        };
+        let runtime = document_runtime(&config);
+        let vectors = runtime
+            .embedder
+            .embed("text-embedding-3-small", &["hello".to_string()])
+            .await
+            .expect("omniroute embedding request");
+        assert_eq!(vectors, vec![vec![0.5, 0.6, 0.7]]);
+        let requests = server.received_requests().await.expect("requests");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body");
+        assert_eq!(body["dimensions"], 1536);
+    }
+
+    #[test]
+    fn document_runtime_configures_reranker_when_model_is_set() {
+        let config = AppConfig {
+            document_rerank_model: "rerank-model".to_string(),
+            ..AppConfig::default()
+        };
+        let runtime = document_runtime(&config);
+        assert!(runtime.reranker.is_some());
+        assert_eq!(runtime.config.rerank_model, "rerank-model");
+    }
+
+    #[tokio::test]
+    async fn provider_reports_transport_and_bad_json_errors() {
+        let provider = OmniRouteEmbeddingProvider::new("http://127.0.0.1:1", "", 1);
+        let error = provider
+            .embed("model", &["x".to_string()])
+            .await
+            .expect_err("transport failure");
+        assert!(matches!(error, DocumentIndexError::ProviderUnavailable(_)));
+
+        let reranker = OmniRouteReranker::new("http://127.0.0.1:1", "", 1);
+        let error = reranker
+            .rerank("model", "query", &["x".to_string()])
+            .await
+            .expect_err("transport failure");
+        assert!(matches!(error, DocumentIndexError::ProviderUnavailable(_)));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let provider = OmniRouteEmbeddingProvider::new(&format!("{}/v1", server.uri()), "", 5);
+        let error = provider
+            .embed("model", &["x".to_string()])
+            .await
+            .expect_err("bad embedding json");
+        assert!(matches!(error, DocumentIndexError::ProviderBadResponse(_)));
+
+        let server2 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/rerank"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server2)
+            .await;
+        let reranker = OmniRouteReranker::new(&format!("{}/v1", server2.uri()), "", 5);
+        let error = reranker
+            .rerank("model", "query", &["x".to_string()])
+            .await
+            .expect_err("bad rerank json");
+        assert!(matches!(error, DocumentIndexError::ProviderBadResponse(_)));
     }
 }

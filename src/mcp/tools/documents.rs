@@ -94,3 +94,46 @@ pub async fn documents_search(ctx: &ToolContext<'_>) -> Result<Value, ToolError>
     .map_err(error::documents)?;
     error::to_json("document search", &response)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_parse_dates_bounds_and_reject_bad_shapes() {
+        assert!(parse_filters(None).expect("none").document_family.is_none());
+        assert!(
+            parse_filters(Some(&Value::Null))
+                .expect("null")
+                .fund_code
+                .is_none()
+        );
+        assert!(parse_filters(Some(&Value::String("bad".to_string()))).is_err());
+
+        let filters = parse_filters(Some(&serde_json::json!({
+            "document_family": "tax",
+            "fund_code": "BREP X",
+            "date_from": "2024-01-02",
+            "date_to": "2024-12-31",
+            "tax_year": 2024,
+            "source_kind": "bx_document"
+        })))
+        .expect("filters");
+        assert_eq!(filters.document_family.as_deref(), Some("tax"));
+        assert_eq!(filters.fund_code.as_deref(), Some("BREP X"));
+        assert_eq!(filters.date_from.expect("from").to_string(), "2024-01-02");
+        assert_eq!(filters.date_to.expect("to").to_string(), "2024-12-31");
+        assert_eq!(filters.tax_year, Some(2024));
+        assert_eq!(filters.source_kind.as_deref(), Some("bx_document"));
+
+        let minimal =
+            parse_filters(Some(&serde_json::json!({ "tax_year": null }))).expect("minimal");
+        assert_eq!(minimal.tax_year, None);
+        assert!(minimal.date_from.is_none());
+        assert!(minimal.date_to.is_none());
+        assert!(parse_filters(Some(&serde_json::json!({ "date_from": "bad" }))).is_err());
+        assert!(parse_filters(Some(&serde_json::json!({ "date_to": 42 }))).is_err());
+        assert!(parse_filters(Some(&serde_json::json!({ "tax_year": "2024" }))).is_err());
+        assert!(parse_filters(Some(&serde_json::json!({ "document_family": 7 }))).is_err());
+    }
+}

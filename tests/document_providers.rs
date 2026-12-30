@@ -97,3 +97,32 @@ async fn reranker_scores_every_passage_and_rejects_missing_indices() {
         .expect_err("missing index");
     assert!(matches!(error, DocumentIndexError::ProviderBadResponse(_)));
 }
+
+#[tokio::test]
+async fn embedding_client_sends_configured_dimensions() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "index": 0, "embedding": [0.1, 0.2, 0.3] }]
+        })))
+        .mount(&server)
+        .await;
+    let provider = OmniRouteEmbeddingProvider::new(&format!("{}/go", server.uri()), "go-key", 5)
+        .with_dimensions(3);
+    provider
+        .embed("qwen3-embedding-8b", &["hello".to_string()])
+        .await
+        .expect("dimensions request");
+    let requests = server.received_requests().await.expect("requests");
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("request body");
+    assert_eq!(body["dimensions"], 3);
+    assert_eq!(body["model"], "qwen3-embedding-8b");
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer go-key")
+    );
+}

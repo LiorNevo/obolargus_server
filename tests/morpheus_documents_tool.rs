@@ -48,7 +48,8 @@ async fn pool() -> Option<PgPool> {
 #[test]
 fn catalog_schema_and_prompt_cover_document_grounding() {
     let catalog = ToolCatalog::new(&[]).expect("catalog");
-    let _spec = catalog.get("documents.search").expect("tool");
+    let spec = catalog.get("documents.search").expect("tool");
+    assert!(spec.description.contains("BM25"));
     assert!(
         catalog
             .validate("documents.search", &serde_json::json!({"query": "x"}))
@@ -62,7 +63,10 @@ fn catalog_schema_and_prompt_cover_document_grounding() {
             )
             .is_err()
     );
+    assert!(SAFETY_PREAMBLE.contains("structured workspace tools"));
+    assert!(SAFETY_PREAMBLE.contains("structured lookup fails"));
     assert!(SAFETY_PREAMBLE.contains("documents.search"));
+    assert!(SAFETY_PREAMBLE.contains("BM25 keyword and semantic vector"));
     assert!(SAFETY_PREAMBLE.contains("cite"));
     assert!(SAFETY_PREAMBLE.contains("never fabricate"));
     assert!(SAFETY_PREAMBLE.contains("do not contain enough information"));

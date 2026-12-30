@@ -4,9 +4,11 @@
 mod common;
 
 use axum::http::StatusCode;
+use obolargus_core::morpheus::context::SAFETY_PREAMBLE;
+use obolargus_server::config::AppConfig;
 use serde_json::{Value, json};
 
-use common::mcp::{McpSession, auth_fixture, is_tool_error, test_pool};
+use common::mcp::{McpSession, auth_fixture, auth_fixture_with_config, is_tool_error, test_pool};
 
 #[tokio::test]
 async fn initialize_and_list_tools_succeeds() {
@@ -18,6 +20,7 @@ async fn initialize_and_list_tools_succeeds() {
         "tools capability missing: {init}"
     );
     assert_eq!(init["result"]["serverInfo"]["name"], "obolargus");
+    assert_eq!(init["result"]["instructions"], SAFETY_PREAMBLE);
 
     let tools = session.list_tools().await;
     assert_eq!(tools.len(), 34);
@@ -33,6 +36,24 @@ async fn initialize_and_list_tools_succeeds() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["annotations"].is_object());
     }
+}
+
+#[tokio::test]
+async fn initialize_presents_configured_morpheus_prompt_to_mcp_clients() {
+    let config = AppConfig {
+        morpheus_system_prompt: "Prefer portfolio snapshots before documents.".to_string(),
+        ..AppConfig::default()
+    };
+    let fixture = auth_fixture_with_config(None, config);
+    let mut session = McpSession::new(fixture.state, Some(&fixture.alice_token));
+    let init = session.initialize().await;
+    let instructions = init["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+    assert!(instructions.starts_with(SAFETY_PREAMBLE));
+    assert!(instructions.contains("Prefer portfolio snapshots before documents."));
+    assert!(instructions.contains("documents_search"));
+    assert!(instructions.contains("BM25"));
 }
 
 #[tokio::test]

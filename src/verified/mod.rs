@@ -48,6 +48,16 @@ pub fn valid_document_search_limit(limit: u64) -> (valid: bool)
     1 <= limit && limit <= 20
 }
 
+/// Whether a document embedding timeout is within the documented `1..=600`
+/// seconds contract.
+#[allow(clippy::manual_range_contains)]
+pub fn valid_document_embedding_timeout(seconds: u64) -> (valid: bool)
+    ensures
+        valid == (1 <= seconds && seconds <= 600),
+{
+    1 <= seconds && seconds <= 600
+}
+
 /// Whether a unified portfolio tree response has its three fixed roots.
 pub fn valid_portfolio_tree_root_count(count: u64) -> (valid: bool)
     ensures
@@ -86,6 +96,14 @@ mod tests {
     fn transfer_quantity_must_be_positive() {
         assert!(!valid_transfer_units(0));
         assert!(valid_transfer_units(1));
+    }
+
+    #[test]
+    fn document_embedding_timeout_enforces_bounds() {
+        assert!(!valid_document_embedding_timeout(0));
+        assert!(valid_document_embedding_timeout(1));
+        assert!(valid_document_embedding_timeout(600));
+        assert!(!valid_document_embedding_timeout(601));
     }
 
     #[test]

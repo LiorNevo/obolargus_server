@@ -759,4 +759,30 @@ mod tests {
         .expect("load report");
         assert!(!outcome.summary.is_empty());
     }
+
+    #[test]
+    fn document_filters_parse_and_reject_invalid_dates() {
+        let filters = parse_document_filters(&json!({
+            "document_family": "tax",
+            "fund_code": "BREP X",
+            "date_from": "2024-01-02",
+            "date_to": "2024-12-31",
+            "tax_year": 2024,
+            "source_kind": "bx_document"
+        }))
+        .expect("filters");
+        assert_eq!(filters.document_family.as_deref(), Some("tax"));
+        assert_eq!(filters.fund_code.as_deref(), Some("BREP X"));
+        assert_eq!(filters.date_from.expect("from").to_string(), "2024-01-02");
+        assert_eq!(filters.date_to.expect("to").to_string(), "2024-12-31");
+        assert_eq!(filters.tax_year, Some(2024));
+        assert_eq!(filters.source_kind.as_deref(), Some("bx_document"));
+        assert!(parse_document_filters(&json!({ "date_from": "not-a-date" })).is_err());
+        assert!(
+            parse_document_filters(&json!({ "date_to": "" }))
+                .expect("empty date")
+                .date_to
+                .is_none()
+        );
+    }
 }
