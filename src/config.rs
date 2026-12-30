@@ -172,7 +172,7 @@ pub struct AppConfig {
     /// Comma-separated MIME types accepted for document uploads.
     #[envconfig(
         from = "IMPORT_ALLOWED_MIME_TYPES",
-        default = "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        default = "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff"
     )]
     pub import_allowed_mime_types: String,
     /// Temporary directory for PDF extraction and import artifacts.
@@ -181,7 +181,7 @@ pub struct AppConfig {
     /// Comma-separated enabled import adapter ids.
     #[envconfig(
         from = "IMPORT_ENABLED_ADAPTERS",
-        default = "bx_wealth,bx_wealth_tax,investment_breakdown,schwab,td_bank,w2"
+        default = "bx_wealth,bx_wealth_tax,investment_breakdown,schwab,tax_archive,td_bank,w2"
     )]
     pub import_enabled_adapters: String,
     /// Optional watched-folder source.
@@ -536,6 +536,17 @@ pub struct AppConfig {
     /// Days to retain retrieval query diagnostics.
     #[envconfig(from = "DOCUMENT_QUERY_LOG_RETENTION_DAYS", default = "30")]
     pub document_query_log_retention_days: u64,
+
+    // ---- US tax planning (spec 051) ----
+    /// Bounded tax archive ingestion/OCR workers.
+    #[envconfig(from = "TAX_INGEST_WORKERS", default = "2")]
+    pub tax_ingest_workers: usize,
+    /// Optional local directory containing `ocrs` model files.
+    #[envconfig(from = "TAX_OCR_MODELS_DIR", default = "")]
+    pub tax_ocr_models_dir: String,
+    /// Optional fallback folder for tax archive ingestion.
+    #[envconfig(from = "TAX_ARCHIVE_FOLDER", default = "")]
+    pub tax_archive_folder: String,
 }
 
 impl Default for AppConfig {
@@ -589,9 +600,9 @@ impl Default for AppConfig {
             bx_wealth_package_dir: "bx_wealth_migrations".to_string(),
             bx_wealth_max_document_bytes: 16_777_216,
             import_max_file_bytes: 20_971_520,
-            import_allowed_mime_types: "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+            import_allowed_mime_types: "application/pdf,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff".to_string(),
             import_temp_dir: "obolargus_imports/tmp".to_string(),
-            import_enabled_adapters: "bx_wealth,bx_wealth_tax,investment_breakdown,schwab,td_bank,w2".to_string(),
+            import_enabled_adapters: "bx_wealth,bx_wealth_tax,investment_breakdown,schwab,tax_archive,td_bank,w2".to_string(),
             import_watched_folder: String::new(),
             import_age_recipient: String::new(),
             import_age_identity_file: String::new(),
@@ -706,6 +717,9 @@ impl Default for AppConfig {
             document_search_rrf_k: 60,
             document_search_rerank_top: 20,
             document_query_log_retention_days: 30,
+            tax_ingest_workers: 2,
+            tax_ocr_models_dir: String::new(),
+            tax_archive_folder: String::new(),
         }
     }
 }
@@ -1022,6 +1036,11 @@ impl AppConfig {
         if self.document_query_log_retention_days == 0 {
             return Err(ConfigError::Load(
                 "DOCUMENT_QUERY_LOG_RETENTION_DAYS must be > 0".to_string(),
+            ));
+        }
+        if !(1..=16).contains(&self.tax_ingest_workers) {
+            return Err(ConfigError::Load(
+                "TAX_INGEST_WORKERS must be in 1..=16".to_string(),
             ));
         }
         Ok(())
@@ -2025,5 +2044,19 @@ mod tests {
         check(|c| c.temporal_partition_ahead_months = 25);
         check(|c| c.yahoo_finance_api_key = "short".to_string());
         check(|c| c.yahoo_finance_timeout_seconds = 0);
+    }
+
+    #[test]
+    fn tax_config_defaults_and_bounds() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.tax_ingest_workers, 2);
+        assert_eq!(config.tax_ocr_models_dir, "");
+        assert_eq!(config.tax_archive_folder, "");
+        config.tax_ingest_workers = 0;
+        assert!(config.validate().is_err());
+        config.tax_ingest_workers = 17;
+        assert!(config.validate().is_err());
+        config.tax_ingest_workers = 16;
+        assert!(config.validate().is_ok());
     }
 }

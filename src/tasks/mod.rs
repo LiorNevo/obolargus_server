@@ -11,6 +11,7 @@
 
 pub mod documents;
 pub mod market_close;
+pub mod tax;
 
 #[cfg(test)]
 mod tests;

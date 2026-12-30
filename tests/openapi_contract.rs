@@ -207,6 +207,26 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
     ("get", "/api/documents/index/status"),
     ("post", "/api/documents/index/reindex"),
     ("post", "/api/documents/index/retry"),
+    ("get", "/api/tax/overview"),
+    ("post", "/api/tax/archive/ingest"),
+    ("get", "/api/tax/baseline/{tax_year}"),
+    ("get", "/api/tax/documents"),
+    ("get", "/api/tax/documents/{document_id}"),
+    (
+        "patch",
+        "/api/tax/documents/{document_id}/fields/{field_id}",
+    ),
+    ("get", "/api/tax/forecasts"),
+    ("post", "/api/tax/forecasts"),
+    ("get", "/api/tax/forecasts/{scenario_id}"),
+    ("patch", "/api/tax/forecasts/{scenario_id}"),
+    ("get", "/api/tax/returns"),
+    ("post", "/api/tax/returns"),
+    ("get", "/api/tax/returns/{version_id}"),
+    ("patch", "/api/tax/returns/{version_id}"),
+    ("post", "/api/tax/returns/{version_id}/approve"),
+    ("get", "/api/tax/returns/{version_id}/package"),
+    ("patch", "/api/tax/review-items/{item_id}"),
 ];
 
 fn document() -> Value {
@@ -306,7 +326,8 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 || tag == "bx-wealth"
                 || tag == "portfolios"
                 || tag == "imports"
-                || tag == "documents"),
+                || tag == "documents"
+                || tag == "tax"),
             "{method} {path} must carry a known tag"
         );
         assert!(
@@ -558,6 +579,30 @@ fn operations_carry_tags_summaries_and_documented_statuses() {
                 responses[*success]["content"]["application/json"].is_object(),
                 "{method} {path} must document a JSON success body"
             );
+            continue;
+        }
+
+        // Tax routes document JSON success and error envelopes with their
+        // own handler-specific status sets.
+        if path.starts_with("/api/tax/") {
+            let success = statuses
+                .iter()
+                .find(|status| status.starts_with('2'))
+                .unwrap_or_else(|| panic!("{method} {path} has no success status"));
+            if *path == "/api/tax/returns/{version_id}/package" {
+                assert!(statuses.contains("200"));
+                continue;
+            }
+            assert!(
+                responses[*success]["content"]["application/json"].is_object(),
+                "{method} {path} must document a JSON success body"
+            );
+            for status in statuses.iter().filter(|status| !status.starts_with('2')) {
+                assert!(
+                    responses[*status]["content"]["application/json"].is_object(),
+                    "{method} {path} {status} must document a JSON error envelope"
+                );
+            }
             continue;
         }
 

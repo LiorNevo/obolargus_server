@@ -66,6 +66,23 @@ pub fn valid_portfolio_tree_root_count(count: u64) -> (valid: bool)
     count == 3
 }
 
+/// Whether the tax ingestion worker count is within `1..=16` (spec 051).
+#[allow(clippy::manual_range_contains)]
+pub fn valid_tax_ingest_workers(workers: u64) -> (valid: bool)
+    ensures
+        valid == (1 <= workers && workers <= 16),
+{
+    1 <= workers && workers <= 16
+}
+
+/// Whether a baseline archive request spans the fixed five tax years.
+pub fn valid_tax_baseline_year_count(count: u64) -> (valid: bool)
+    ensures
+        valid == (count == 5),
+{
+    count == 5
+}
+
 } // verus!
 
 #[cfg(test)]
@@ -111,5 +128,15 @@ mod tests {
         assert!(!valid_portfolio_tree_root_count(2));
         assert!(valid_portfolio_tree_root_count(3));
         assert!(!valid_portfolio_tree_root_count(4));
+    }
+
+    #[test]
+    fn tax_worker_and_baseline_bounds_hold() {
+        assert!(!valid_tax_ingest_workers(0));
+        assert!(valid_tax_ingest_workers(1));
+        assert!(valid_tax_ingest_workers(16));
+        assert!(!valid_tax_ingest_workers(17));
+        assert!(valid_tax_baseline_year_count(5));
+        assert!(!valid_tax_baseline_year_count(4));
     }
 }

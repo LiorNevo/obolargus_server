@@ -1,6 +1,6 @@
 //! obolargus-server: Axum REST API backend.
 //!
-//! Hosts the 141-operation REST surface, default-deny Google/JWT auth, the
+//! Hosts the 146-operation REST surface, default-deny Google/JWT auth, the
 //! market-data providers and load scheduler, the automation engine host, the
 //! Morpheus agent runtime, document imports, and the BX Wealth workspace.
 //! Design notes live in `specs/architecture/architecture.md`.
@@ -344,6 +344,23 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::morpheus::catalog::list_tools))
         .routes(routes!(routes::morpheus::surfaces::get_catalog))
         .routes(routes!(routes::morpheus::surfaces::submit_action))
+        .routes(routes!(routes::tax::overview::get_overview))
+        .routes(routes!(routes::tax::overview::ingest_archive))
+        .routes(routes!(routes::tax::overview::get_baseline))
+        .routes(routes!(routes::tax::documents::list_documents))
+        .routes(routes!(routes::tax::documents::get_document))
+        .routes(routes!(routes::tax::documents::patch_field))
+        .routes(routes!(routes::tax::forecasts::list))
+        .routes(routes!(routes::tax::forecasts::create))
+        .routes(routes!(routes::tax::forecasts::get))
+        .routes(routes!(routes::tax::forecasts::update))
+        .routes(routes!(routes::tax::returns::list))
+        .routes(routes!(routes::tax::returns::create))
+        .routes(routes!(routes::tax::returns::detail))
+        .routes(routes!(routes::tax::returns::patch))
+        .routes(routes!(routes::tax::returns::approve))
+        .routes(routes!(routes::tax::returns::package))
+        .routes(routes!(routes::tax::returns::patch_review_item))
 }
 
 /// Returns the OpenAPI 3.1 document generated from [`api_router`].
@@ -402,6 +419,7 @@ fn with_document_metadata(mut document: utoipa::openapi::OpenApi) -> utoipa::ope
         tag("market-data", "Market-data refresh, lookup, and calendar"),
         tag("morpheus", "Morpheus agent chat"),
         tag("temporal", "Bitemporal fact reads and writes"),
+        tag("tax", "US tax forecasting and return preparation"),
     ]);
 
     add_bearer_security(&mut document);
@@ -564,6 +582,13 @@ pub async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error + 
         let document_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
             tasks::documents::run(document_state, document_shutdown).await;
+        });
+    }
+    {
+        let tax_state = state.clone();
+        let tax_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            tasks::tax::run(tax_state, tax_shutdown).await;
         });
     }
 
