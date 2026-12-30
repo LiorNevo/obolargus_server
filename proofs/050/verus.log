@@ -8,13 +8,13 @@ verification results:: 4 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 35 verified, 0 errors
     Checking obolargus-core v0.1.0 (/home/coder/source/obolargus/obolargus_core)
-verification results:: 7 verified, 0 errors
+verification results:: 8 verified, 0 errors
     Checking obolargus-server v0.1.0 (/home/coder/source/obolargus/obolargus_server)
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
-verification results:: 5 verified, 0 errors
+verification results:: 6 verified, 0 errors
     Checking obolargus-cli v0.1.0 (/home/coder/source/obolargus/obolargus_cli)
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
