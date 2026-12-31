@@ -8,17 +8,17 @@ verification results:: 4 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 35 verified, 0 errors
     Checking obolargus-core v0.1.0 (/home/coder/source/obolargus/obolargus_core)
-verification results:: 11 verified, 0 errors
+verification results:: 12 verified, 0 errors
     Checking obolargus-server v0.1.0 (/home/coder/source/obolargus/obolargus_server)
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
-verification results:: 8 verified, 0 errors
+verification results:: 9 verified, 0 errors
     Checking obolargus-cli v0.1.0 (/home/coder/source/obolargus/obolargus_cli)
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 0 verified, 0 errors
 verification results:: 4 verified, 0 errors
 verification results:: 0 verified, 0 errors
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 56s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 47s

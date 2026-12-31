@@ -3,18 +3,19 @@
 use std::collections::HashMap;
 
 use axum::Json;
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use obolargus_core::tax::error::TaxError;
 use obolargus_core::tax::intake::{
     DocumentFilters, document_detail_response, list_documents_response, update_field,
+    upload_pay_slip as upload_pay_slip_core,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::AuthUser;
-use crate::routes::tax::{map_error, require_pool};
+use crate::routes::tax::{map_error, require_pool, tax_runtime};
 
 /// `GET /api/tax/documents`
 #[utoipa::path(
@@ -155,4 +156,100 @@ pub async fn patch_field(
 /// document detail and updated through the document route.
 pub fn _field_contract_anchor() -> Value {
     json!({"action": "confirm"})
+}
+
+/// `POST /api/tax/pay-slips`
+#[utoipa::path(
+    post,
+    path = "/api/tax/pay-slips",
+    tag = "tax",
+    summary = "Upload a pay slip for a household member",
+    responses(
+        (status = 201, description = "Created", body = serde_json::Value),
+        (status = 200, description = "Existing duplicate pay slip", body = serde_json::Value),
+        (status = 400, description = "Validation error", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 422, description = "Unreadable document", body = serde_json::Value),
+        (status = 500, description = "Infrastructure failure", body = serde_json::Value),
+        (status = 503, description = "Database unavailable", body = serde_json::Value)
+    )
+)]
+pub async fn upload_pay_slip(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<crate::routes::ErrorEnvelope>)> {
+    let pool = require_pool(&state)?;
+    let runtime = tax_runtime(&state);
+    let multipart_error = || {
+        map_error(TaxError::Validation(
+            "invalid multipart pay slip upload".to_string(),
+        ))
+    };
+    let mut member_key = String::new();
+    let mut file: Option<(String, Vec<u8>)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| multipart_error())?
+    {
+        match field.name() {
+            Some("member_key") => {
+                member_key = field
+                    .text()
+                    .await
+                    .map_err(|_| multipart_error())?
+                    .trim()
+                    .to_string();
+            }
+            Some("file") => {
+                if file.is_some() {
+                    return Err(map_error(TaxError::Validation(
+                        "upload one pay slip per request".to_string(),
+                    )));
+                }
+                let filename = field.file_name().unwrap_or("pay-slip").to_string();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|_| {
+                        map_error(TaxError::Validation(
+                            "could not read uploaded file".to_string(),
+                        ))
+                    })?
+                    .to_vec();
+                file = Some((filename, bytes));
+            }
+            _ => {}
+        }
+    }
+    if member_key.is_empty() {
+        return Err(map_error(TaxError::Validation(
+            "member_key is required".to_string(),
+        )));
+    }
+    let Some((filename, bytes)) = file else {
+        return Err(map_error(TaxError::Validation(
+            "file is required".to_string(),
+        )));
+    };
+    let (detail, created) = upload_pay_slip_core(
+        pool,
+        &auth.owner_id,
+        &runtime,
+        &auth.owner_id,
+        &member_key,
+        &filename,
+        &bytes,
+    )
+    .await
+    .map_err(map_error)?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(detail),
+    ))
 }

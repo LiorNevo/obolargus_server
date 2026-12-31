@@ -1,6 +1,6 @@
 //! obolargus-server: Axum REST API backend.
 //!
-//! Hosts the 146-operation REST surface, default-deny Google/JWT auth, the
+//! Hosts the 147-operation REST surface, default-deny Google/JWT auth, the
 //! market-data providers and load scheduler, the automation engine host, the
 //! Morpheus agent runtime, document imports, and the BX Wealth workspace.
 //! Design notes live in `specs/architecture/architecture.md`.
@@ -350,6 +350,7 @@ pub fn api_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(routes::tax::documents::list_documents))
         .routes(routes!(routes::tax::documents::get_document))
         .routes(routes!(routes::tax::documents::patch_field))
+        .routes(routes!(routes::tax::documents::upload_pay_slip))
         .routes(routes!(routes::tax::forecasts::list))
         .routes(routes!(routes::tax::forecasts::create))
         .routes(routes!(routes::tax::forecasts::get))

@@ -216,6 +216,7 @@ const EXPECTED_OPERATIONS: &[(&str, &str)] = &[
         "patch",
         "/api/tax/documents/{document_id}/fields/{field_id}",
     ),
+    ("post", "/api/tax/pay-slips"),
     ("get", "/api/tax/forecasts"),
     ("post", "/api/tax/forecasts"),
     ("get", "/api/tax/forecasts/{scenario_id}"),

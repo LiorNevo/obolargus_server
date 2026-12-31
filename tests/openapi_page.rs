@@ -237,6 +237,7 @@ async fn openapi_document_is_served_as_json_with_every_registered_path() {
             "/api/tax/forecasts",
             "/api/tax/forecasts/{scenario_id}",
             "/api/tax/overview",
+            "/api/tax/pay-slips",
             "/api/tax/returns",
             "/api/tax/returns/{version_id}",
             "/api/tax/returns/{version_id}/approve",

@@ -83,6 +83,15 @@ pub fn valid_tax_baseline_year_count(count: u64) -> (valid: bool)
     count == 5
 }
 
+/// Whether a pay-slip upload is non-empty and within the 20 MiB cap.
+#[allow(clippy::manual_range_contains)]
+pub fn valid_pay_slip_upload_bytes(bytes: u64) -> (valid: bool)
+    ensures
+        valid == (1 <= bytes && bytes <= 20_971_520),
+{
+    1 <= bytes && bytes <= 20_971_520
+}
+
 } // verus!
 
 #[cfg(test)]
@@ -138,5 +147,9 @@ mod tests {
         assert!(!valid_tax_ingest_workers(17));
         assert!(valid_tax_baseline_year_count(5));
         assert!(!valid_tax_baseline_year_count(4));
+        assert!(!valid_pay_slip_upload_bytes(0));
+        assert!(valid_pay_slip_upload_bytes(1));
+        assert!(valid_pay_slip_upload_bytes(20_971_520));
+        assert!(!valid_pay_slip_upload_bytes(20_971_521));
     }
 }
