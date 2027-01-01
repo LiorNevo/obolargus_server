@@ -146,8 +146,8 @@ pub enum ReloadOutcome {
 }
 
 /// The process/build operations a supervisor drives. Production uses
-/// [`crate::mcp::supervisor::real`] style implementations in the binary; tests
-/// inject fakes to exercise the state machine without cargo or processes.
+/// `RealOps` in the `obolargus-mcp-supervisor` binary; tests inject fakes to
+/// exercise the state machine without cargo or processes.
 #[async_trait::async_trait]
 pub trait ServiceOps: Send + Sync {
     /// Builds the current sources and returns the new build id.

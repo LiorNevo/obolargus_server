@@ -65,9 +65,9 @@ impl RateLimiter {
     /// Atomically checks and consumes one event for `key`.
     ///
     /// Returns `Some(retry_after)` when the window is full. This is the
-    /// check-and-record form for request paths; [`check`] plus [`record`] is
-    /// only for flows that must decide whether to count a failure after the
-    /// work has run.
+    /// check-and-record form for request paths; [`RateLimiter::check`] plus
+    /// [`RateLimiter::record`] is only for flows that must decide whether to
+    /// count a failure after the work has run.
     pub fn check_and_record(&self, key: &str) -> Option<Duration> {
         let mut windows = self.windows.lock().ok()?;
         let now = Instant::now();

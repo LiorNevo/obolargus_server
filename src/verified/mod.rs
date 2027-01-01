@@ -1,7 +1,9 @@
 //! Verus-verified slices of the server.
 //!
 //! The first slice covers token-lifetime conversion, where an overflow would
-//! silently shorten or invert a JWT lifetime.
+//! silently shorten or invert a JWT lifetime. Further slices cover transfer
+//! units, MCP/document paging bounds, embedding timeouts, portfolio tree roots,
+//! and tax-ingestion limits.
 
 use vstd::prelude::*;
 

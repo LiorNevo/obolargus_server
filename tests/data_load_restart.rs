@@ -9,8 +9,13 @@ use data_load_common::{
     GroupFixture, cleanup_group, insert_child, migrated_pool, send, state_with,
 };
 
+// Startup recovery and stale sweeps touch every open group, so these tests
+// must not run concurrently against the shared test database.
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn startup_recovery_finalizes_open_groups_and_children() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         eprintln!("SKIPPED: no test database configured");
         return;
@@ -119,6 +124,7 @@ async fn startup_recovery_finalizes_open_groups_and_children() {
 
 #[tokio::test]
 async fn progress_applies_the_stale_cutoff_without_a_restart() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         eprintln!("SKIPPED: no test database configured");
         return;
@@ -159,6 +165,7 @@ async fn progress_applies_the_stale_cutoff_without_a_restart() {
 
 #[tokio::test]
 async fn progress_keeps_a_group_with_a_recent_heartbeat_running() {
+    let _guard = LOCK.lock().await;
     let Some(pool) = migrated_pool().await else {
         eprintln!("SKIPPED: no test database configured");
         return;
