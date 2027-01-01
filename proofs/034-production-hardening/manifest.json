@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "kind": "backend",
+  "spec": "034-production-hardening",
+  "status": "passed",
+  "source_digest": "5b28ecbdeed7267292c4ab22bc75fb465705e9e86aaefdc9cf76f3cf08d07837",
+  "generated_at": "2027-01-01T18:34:52.912094+00:00",
+  "generated_by": "scripts/generate-backend-proof.py",
+  "verus": {
+    "command": "/home/coder/source/obolargus/scripts/verify-workspace.sh",
+    "exit_code": 0,
+    "toolchain": {
+      "lock": "lx_engine/verification/toolchain.lock.json",
+      "verus": "0.2026.12.06.d8ac11a",
+      "vstd": "=0.0.0-2026-12-06-0432",
+      "z3": "4.16.0"
+    },
+    "verified_files": [
+      "src/verified/mod.rs"
+    ],
+    "log": "proofs/034-production-hardening/verus.log",
+    "log_sha256": "ecf4b959eb47db1e623149dca3da64662ae82c13bf0648c7e963189c5ede732c"
+  }
+}
